@@ -51,7 +51,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         metrics = get_metrics()
         metrics.http_requests_total.increment()
         metrics.http_request_duration_seconds.observe(duration_ms / 1000.0)
-        metrics._get_status_counter(response.status_code).increment()
+        metrics.http_requests_by_status[response.status_code].increment()
 
         # Log request completion with timing
         logger.info(

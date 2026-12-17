@@ -22,7 +22,8 @@ def resolve_upload_path(relative_path: str, upload_dir: Path | str) -> Path:
 def delete_uploaded_file(relative_path: str, upload_dir: Path | str) -> bool:
     """Delete an uploaded file if it exists. Idempotent: returns deleted or not."""
     path = resolve_upload_path(relative_path, upload_dir)
-    if path.exists():
+    try:
         path.unlink()
-        return True
-    return False
+    except FileNotFoundError:
+        return False
+    return True

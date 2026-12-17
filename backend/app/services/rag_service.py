@@ -191,7 +191,15 @@ def answer_question(
     ``LLMConfigError`` on generation failure.
     """
 
-    session = session_service.get_session(db, session_id)
+    metrics = get_metrics()
+    metrics.rag_requests_total.increment()
+    with timer(metrics.rag_request_duration_seconds):
+        return _run_query(db, session_id, question)
+
+
+def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer:
+    metrics = get_metrics()
+    session = session_service.get_active_session(db, session_id)
 
     # An empty/blank question is rejected by the request schema, but guard here
     # so the service is safe to call directly too.
@@ -219,33 +227,33 @@ def answer_question(
     # Loop: attempt 0 = initial, attempt 1..max_retries = retries
     for attempt in range(max_retries + 1):
         attempt_count += 1
+        if attempt:
+            metrics.rag_retry_count_total.increment()
         logger.info(
-            "self-healing attempt=%d max_retries=%d query=%r",
+            "self-healing attempt=%d max_retries=%d",
             attempt,
             max_retries,
-            current_query,
         )
 
         # --- Retrieval ---
         try:
-            retrieved_chunks = retriever.retrieve(
-                db, session_id, current_query, top_k=settings.rag_top_k
-            )
+            with timer(metrics.rag_retrieval_latency_seconds):
+                retrieved_chunks = retriever.retrieve(
+                    db, session_id, current_query, top_k=settings.rag_top_k
+                )
         except Exception as exc:
             logger.error(
                 "retrieval failed session_id=%s attempt=%d error=%s",
                 session_id,
                 attempt,
-                exc,
-                exc_info=True,
+                type(exc).__name__,
             )
-            raise RetrievalError(
-                f"Retrieval failed for session {session_id}: {exc}"
-            ) from exc
+            raise RetrievalError("Document retrieval failed.") from exc
 
         # --- Retrieval Grading ---
-        retrieval_grading = similarity_grader.grade_retrieval(retrieved_chunks)
-        llm_relevance = llm_grader.grade_relevance(current_query, retrieved_chunks)
+        with timer(metrics.rag_grading_latency_seconds):
+            retrieval_grading = similarity_grader.grade_retrieval(retrieved_chunks)
+            llm_relevance = llm_grader.grade_relevance(current_query, retrieved_chunks)
         current_sources = _build_sources(retrieved_chunks)
 
         # --- Check Retrieval Sufficiency ---
@@ -280,6 +288,7 @@ def answer_question(
         # and the second retrieval entirely: controlled insufficient-evidence
         # response, no generation.
         if failure_category is failure_classifier.RetrievalFailureCategory.NO_RESULTS:
+            metrics.record_failure(failure_category.value)
             # Persist metadata before breaking so the final response carries
             # the correct classification instead of falling back to the
             # default INSUFFICIENT_EVIDENCE at the bottom of the function.
@@ -317,6 +326,7 @@ def answer_question(
 
         # --- 4. Neither similarity nor LLM relevance is sufficient → heal
         if failure_category is not None:
+            metrics.record_failure(failure_category.value)
             # If we've exhausted retries, stop
             if attempt >= max_retries:
                 healing_steps = _record_healing_step(
@@ -375,22 +385,23 @@ def answer_question(
         try:
             # Always use the original user question for generation,
             # not the potentially rewritten query.
-            answer = generator.generate_answer(original_question, context)
+            with timer(metrics.rag_generation_latency_seconds):
+                answer = generator.generate_answer(original_question, context)
         except Exception as exc:
             logger.error(
                 "generation failed session_id=%s attempt=%d error=%s",
                 session_id,
                 attempt,
-                exc,
-                exc_info=True,
+                type(exc).__name__,
             )
             raise
 
         # --- Grounding Evaluation (Phase 5) ---
-        grounding_result = grounding.grade_grounding(current_query, context, answer)
+        with timer(metrics.rag_grounding_latency_seconds):
+            grounding_result = grounding.grade_grounding(current_query, context, answer)
         final_grounding_score = grounding_result.score
 
-        if grounding_result.score >= settings.grounding_threshold:
+        if not grounding_result.parse_failed and grounding_result.score >= settings.grounding_threshold:
             # Success: grounded answer
             final_answer = answer
             final_sources = current_sources
@@ -403,7 +414,7 @@ def answer_question(
         final_retrieval_grading = retrieval_grading
         final_llm_relevance = llm_relevance
         final_sources = current_sources
-        final_answer = answer  # Keep the last answer as fallback
+        metrics.record_failure("LOW_GROUNDING")
 
         # Record grounding failure
         healing_steps = _record_healing_step(
@@ -467,6 +478,8 @@ def answer_question(
         final_failure_category = final_failure_category or failure_classifier.RetrievalFailureCategory.INSUFFICIENT_EVIDENCE
 
     healed = len(healing_steps) > 0 and not retry_exhausted
+    if healed:
+        metrics.rag_healing_count_total.increment()
 
     return RagAnswer(
         answer=final_answer,

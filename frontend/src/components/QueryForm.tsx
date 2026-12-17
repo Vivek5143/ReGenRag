@@ -1,73 +1,81 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { ArrowUp, FileText, Lightbulb, ListChecks, LoaderCircle, Paperclip } from "lucide-react";
+import type { Workspace } from "../useWorkspace";
 
-interface QueryFormProps {
+const prompts = [
+  { icon: FileText, label: "Summarize", text: "Summarize my documents in a few paragraphs." },
+  { icon: Lightbulb, label: "Key insights", text: "What are the key insights from my documents?" },
+  { icon: ListChecks, label: "Action items", text: "List any action items mentioned in my documents." },
+];
+
+interface Props {
   onSubmit: (question: string) => Promise<void>;
-  onError: (error: unknown) => void;
+  onUpload: () => void;
+  workspace: Workspace;
+  suggestions: boolean;
 }
 
-export default function QueryForm({
-  onSubmit,
-  onError,
-}: QueryFormProps) {
+export default function QueryForm({ onSubmit, onUpload, workspace, suggestions }: Props) {
+  const { session, ready, busy, asking } = workspace;
   const [question, setQuestion] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const canSend = ready && !!question.trim() && !busy;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!question.trim() || loading) return;
-
-    setLoading(true);
-    setError(null);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canSend) return;
+    setError("");
     try {
-      await onSubmit(question);
+      await onSubmit(question.trim());
       setQuestion("");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unknown error";
-      setError(msg);
-      onError(err);
+      setError(err instanceof Error ? err.message : "Couldn’t get an answer. Try again.");
     } finally {
-      setLoading(false);
+      input.current?.focus({ preventScroll: true });
     }
-  };
+  }
 
   return (
-    <form onSubmit={handleSubmit} className="query-form">
-      <div className="form-group">
-        <label htmlFor="question-input" className="form-label">
-          Ask your documents
-        </label>
-        <textarea
-          id="question-input"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          rows={4}
-          placeholder="What would you like to know about your documents?"
-          disabled={loading}
-          aria-label="Enter your question"
-        />
-      </div>
-
-      {error && (
-        <p className="error">{error}</p>
+    <form className="composer" onSubmit={submit}>
+      {error && <p role="alert" className="query-error">{error}</p>}
+      {suggestions && (
+        <div className="prompts">
+          {prompts.map(({ icon: Icon, text, label }) => (
+            <button key={label} type="button" title={text} onClick={() => {
+              setQuestion(text);
+              setError("");
+              input.current?.focus();
+            }}>
+              <Icon size={16} />{label}
+            </button>
+          ))}
+        </div>
       )}
-
-      <div className="submit-row">
-        <button
-          type="submit"
-          disabled={loading || !question.trim()}
-          className="btn btn-primary"
-        >
-          {loading ? (
-            <>
-              <span className="spinner" aria-hidden="true" />
-              Processing...
-            </>
-          ) : (
-            "Ask Question"
-          )}
+      <div className="input-box">
+        <button className="attach icon-button" type="button" disabled={!session || busy} onClick={onUpload} title="Attach PDF" aria-label="Attach PDF">
+          <Paperclip />
+        </button>
+        <textarea
+          ref={input} rows={1} placeholder="Ask about your documents…"
+          aria-label="Ask a question" readOnly={asking} value={question}
+          onChange={event => { setQuestion(event.target.value); setError(""); }}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <button className="send" type="submit" aria-label="Send question" title="Send question" disabled={!canSend}>
+          {asking ? <LoaderCircle className="spin" /> : <ArrowUp size={22} />}
         </button>
       </div>
+      <small className="hint">
+        {question.trim() && !ready
+          ? "Upload a PDF to send your question."
+          : "ReGenRAG can make mistakes. Check important details against your sources."}
+      </small>
     </form>
   );
 }

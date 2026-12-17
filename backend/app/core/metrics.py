@@ -7,8 +7,6 @@ from dataclasses import dataclass, field
 from typing import Dict, Optional
 from contextlib import contextmanager
 
-from app.core.config import settings
-
 
 @dataclass
 class Counter:
@@ -29,19 +27,33 @@ class Counter:
 class Histogram:
     """Thread-safe histogram metric for latency measurements."""
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
-    _values: list[float] = field(default_factory=list)
+    _count: int = 0
+    _total: float = 0.0
+    _min: float = 0.0
+    _max: float = 0.0
 
     def observe(self, value: float) -> None:
         with self._lock:
-            self._values.append(value)
+            self._min = min(self._min, value) if self._count else value
+            self._max = max(self._max, value) if self._count else value
+            self._count += 1
+            self._total += value
 
-    def get_values(self) -> list[float]:
+    def summary(self) -> dict[str, float]:
+        """Keep lifetime statistics without retaining individual requests."""
         with self._lock:
-            return self._values.copy()
+            return {
+                "count": self._count,
+                "sum": self._total,
+                "avg": self._total / self._count if self._count else 0.0,
+                "min": self._min,
+                "max": self._max,
+            }
 
     def clear(self) -> None:
         with self._lock:
-            self._values.clear()
+            self._count = 0
+            self._total = self._min = self._max = 0.0
 
 
 @dataclass
@@ -64,17 +76,8 @@ class Metrics:
     rag_healing_count_total: Counter = field(default_factory=Counter)
     rag_failure_by_category: Dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
 
-    def _get_status_counter(self, status_code: int) -> Counter:
-        """Get or create counter for HTTP status code."""
-        if status_code not in self.http_requests_by_status:
-            self.http_requests_by_status[status_code] = Counter()
-        return self.http_requests_by_status[status_code]
-
-    def _get_failure_counter(self, category: str) -> Counter:
-        """Get or create counter for failure category."""
-        if category not in self.rag_failure_by_category:
-            self.rag_failure_by_category[category] = Counter()
-        return self.rag_failure_by_category[category]
+    def record_failure(self, category: str) -> None:
+        self.rag_failure_by_category[category].increment()
 
 
 # Global metrics instance
@@ -95,11 +98,11 @@ def get_metrics() -> Metrics:
 @contextmanager
 def timer(histogram: Histogram):
     """Context manager to time operations and record to histogram."""
-    start = time.time()
+    start = time.perf_counter()
     try:
         yield
     finally:
-        duration = time.time() - start
+        duration = time.perf_counter() - start
         histogram.observe(duration)
 
 

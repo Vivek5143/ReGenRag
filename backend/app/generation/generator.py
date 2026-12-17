@@ -34,8 +34,8 @@ def generate_answer(
     except LLMError:
         raise
     except Exception as exc:
-        logger.error("llm call failed error=%s", exc, exc_info=True)
-        raise LLMError(f"LLM call failed: {exc}") from exc
+        logger.error("llm call failed error=%s", type(exc).__name__)
+        raise LLMError("LLM call failed.") from exc
 
     if not answer:
         raise LLMError("LLM returned an empty answer")

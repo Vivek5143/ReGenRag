@@ -4,9 +4,13 @@ All network calls are mocked (httpx.post is stubbed) and provider settings are
 monkeypatched, so nothing ever leaves the process.
 """
 
+from unittest.mock import Mock
+
 import httpx
 import pytest
+from pydantic import ValidationError
 
+from app.core.config import Settings
 from app.core.exceptions import LLMConfigError, LLMError
 from app.generation import llm
 from app.generation.llm import AnthropicClient, GeminiClient, OpenAICompatibleClient
@@ -126,6 +130,17 @@ def test_existing_providers_still_selected(monkeypatch):
 # --- Gemini generation (mocked httpx) --------------------------------------
 
 
+def test_gemini_read_timeout_from_environment(monkeypatch):
+    monkeypatch.delenv("GEMINI_READ_TIMEOUT_SECONDS", raising=False)
+    assert Settings(_env_file=None).gemini_read_timeout_seconds == 90
+    monkeypatch.setenv("GEMINI_READ_TIMEOUT_SECONDS", "75.5")
+    assert Settings(_env_file=None).gemini_read_timeout_seconds == 75.5
+    for invalid in ("0", "-1", "inf", "nan"):
+        monkeypatch.setenv("GEMINI_READ_TIMEOUT_SECONDS", invalid)
+        with pytest.raises(ValidationError, match="gemini_read_timeout_seconds"):
+            Settings(_env_file=None)
+
+
 def test_gemini_complete_sends_prompt_and_returns_text(monkeypatch):
     captured = {}
 
@@ -154,6 +169,59 @@ def test_gemini_complete_sends_prompt_and_returns_text(monkeypatch):
     assert "secret-key" not in str(captured["json"])
 
 
+def test_gemini_joins_visible_parts_only(monkeypatch):
+    parts = [
+        {"thought": True, "text": "private"},
+        {"text": '{"relevant":'},
+        {"text": "true}", "thoughtSignature": "opaque"},
+    ]
+    response = _FakeResponse({"candidates": [{"content": {"parts": parts}}]})
+    monkeypatch.setattr(llm.httpx, "post", Mock(return_value=response))
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+    assert client.complete("question") == '{"relevant":true}'
+
+
+def test_gemini_rejects_truncated_output(monkeypatch):
+    candidate = {"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "part"}]}}
+    response = _FakeResponse({"candidates": [candidate]})
+    monkeypatch.setattr(llm.httpx, "post", Mock(return_value=response))
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+    with pytest.raises(LLMError, match="token limit"):
+        client.complete("question")
+
+
+@pytest.mark.parametrize("error_type", [httpx.RemoteProtocolError, httpx.ReadTimeout])
+def test_gemini_retries_transient_failure_once(monkeypatch, error_type):
+    reply = _FakeResponse({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+    post = Mock(side_effect=[error_type("transient"), reply])
+    monkeypatch.setattr(llm.settings, "gemini_read_timeout_seconds", 12.5)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+
+    assert client.complete("question") == "ok"
+    assert post.call_count == 2
+    assert post.call_args_list[0].kwargs["json"] == post.call_args_list[1].kwargs["json"]
+    for call in post.call_args_list:
+        assert call.kwargs["timeout"].read == 12.5
+        assert call.kwargs["timeout"].connect == llm._REQUEST_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("first", [httpx.RemoteProtocolError, httpx.ReadTimeout])
+@pytest.mark.parametrize("second", [httpx.RemoteProtocolError, httpx.ReadTimeout])
+def test_gemini_failed_retry_is_sanitized(monkeypatch, first, second):
+    post = Mock(side_effect=[first("test-key"), second("test-key")])
+    monkeypatch.setattr(llm.httpx, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+
+    with pytest.raises(LLMError, match="after one retry") as error:
+        client.complete("question")
+    assert post.call_count == 2
+    assert isinstance(error.value.__cause__, second)
+    assert "test-key" not in str(error.value)
+
+
 def test_gemini_complete_http_error_raises_llm_error(monkeypatch):
     def fake_post(*args, **kwargs):
         raise httpx.ConnectError("connection refused")
@@ -178,6 +246,7 @@ def test_gemini_non_2xx_surfaces_sanitized_google_error(monkeypatch):
 
     def fake_post(url, json=None, headers=None, timeout=None):
         captured["headers"] = headers
+        captured["calls"] = captured.get("calls", 0) + 1
         return _RaisingResponse(401, google_body)
 
     monkeypatch.setattr(llm.httpx, "post", fake_post)
@@ -189,12 +258,40 @@ def test_gemini_non_2xx_surfaces_sanitized_google_error(monkeypatch):
         client.complete("hello")
 
     msg = str(excinfo.value)
+    assert captured["calls"] == 1
     assert "401" in msg
     assert "UNAUTHENTICATED" in msg
     assert "API key not valid. Please pass a valid API key." in msg
     # Sanitized: Google's fields only -- never the credential or headers.
     assert "secret-key" not in msg
     assert "x-goog-api-key" not in msg
+
+
+def test_gemini_retries_service_unavailable_once(monkeypatch):
+    reply = _FakeResponse({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+    post = Mock(side_effect=[_RaisingResponse(503, {}), reply])
+    monkeypatch.setattr(llm.httpx, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+    assert client.complete("question") == "ok"
+    assert post.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "status,headers,expected_calls",
+    [(503, {}, 2), (503, {"Retry-After": "120"}, 1), (429, {}, 1)],
+)
+def test_gemini_respects_retry_limit_and_provider_backoff(monkeypatch, status, headers, expected_calls):
+    response = httpx.Response(
+        status, json={}, headers=headers, request=httpx.Request("POST", "https://example.com")
+    )
+    post = Mock(return_value=response)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
+    client = GeminiClient(model="m", api_key="test-key", base_url="https://example.com")
+    with pytest.raises(LLMError, match=f"HTTP {status}"):
+        client.complete("question")
+    assert post.call_count == expected_calls
 
 
 def test_gemini_complete_unexpected_response_raises_llm_error(monkeypatch):

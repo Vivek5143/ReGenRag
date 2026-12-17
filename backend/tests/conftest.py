@@ -116,6 +116,7 @@ def client(engine, tmp_path, monkeypatch):
     from app.main import create_app
 
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
+    monkeypatch.setattr(settings, "session_cleanup_interval_seconds", 0)
     TestSession = sessionmaker(bind=engine, expire_on_commit=False)
 
     app = create_app()

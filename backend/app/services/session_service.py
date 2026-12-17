@@ -59,8 +59,10 @@ def get_session(db: DbSession, session_id) -> Session:
 
 
 def get_active_session(db: DbSession, session_id) -> Session:
-    """Return a session that may still receive documents, else raise."""
-    session = get_session(db, session_id)
+    """Serialize an activity check and its subsequent touch with close/expiry."""
+    session = db.get(Session, session_id, with_for_update=True, populate_existing=True)
+    if session is None:
+        raise SessionNotFoundError(f"Session {session_id} not found")
     if session.status != SessionStatus.ACTIVE or session.expires_at <= _now():
         raise SessionNotActiveError(
             f"Session {session_id} is not active (status={session.status.value})"

@@ -8,7 +8,7 @@ backend root (or the process environment) via pydantic-settings.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Paths in this file are resolved relative to the repository root. This module
@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     # Cap on tokens in a generated answer.
     llm_max_tokens: int = 512
+    # Maximum wait between response reads for a single Gemini request.
+    gemini_read_timeout_seconds: float = Field(default=90.0, gt=0, allow_inf_nan=False)
 
     # --- Embeddings ---------------------------------------------------------
     # Local sentence-transformers model run on-device (no API key, no external
@@ -81,6 +83,7 @@ class Settings(BaseSettings):
     # --- RAG / session tuning ------------------------------------------------
     max_file_size_mb: int = 20
     session_ttl_minutes: int = 60
+    session_cleanup_interval_seconds: int = Field(default=60, ge=0)
     max_retries: int = 3
     rag_top_k: int = 5
     # Minimum cosine similarity for a retrieved chunk to count as relevant
@@ -89,10 +92,10 @@ class Settings(BaseSettings):
     retrieval_similarity_threshold: float = 0.65
     # Maximum self-healing retries for the RAG pipeline (Phase 6).
     # 0 = no retries (single attempt). 2 = initial + 2 retries = 3 total attempts.
-    max_rag_retries: int = 2
+    max_rag_retries: int = Field(default=2, ge=0)
     # Minimum grounding score [0, 1] for an answer to be considered grounded.
     # Phase 5 grounding evaluator produces scores in this range.
-    grounding_threshold: float = 0.7
+    grounding_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
 
     # --- CORS settings -------------------------------------------------------
     # Backend CORS origins. Set to ["*"] for development, specific origins for production.

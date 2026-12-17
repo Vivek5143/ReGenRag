@@ -58,13 +58,14 @@ def rewrite_query(
 
     try:
         raw = llm_client.complete(prompt_text, max_tokens=settings.llm_max_tokens)
-    except LLMError:
+    except LLMError as exc:
         # Query rewriting is part of the self-healing pipeline.
         # Treat provider failures as insufficient evidence rather than
         # crashing the request.
+        logger.warning("query rewrite failed error=%s", type(exc.__cause__ or exc).__name__)
         return None
     except Exception as exc:
-        logger.error("query rewrite failed error=%s", exc, exc_info=True)
+        logger.error("query rewrite failed error=%s", type(exc).__name__)
         return None
 
     rewritten = (raw or "").strip()

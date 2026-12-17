@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session as DbSession
 
 from app.api.schemas import (
+    APIErrorResponse,
     ChunkRelevanceResponse,
     HealingStepResponse,
     LlmRetrievalGradingResponse,
@@ -21,6 +22,7 @@ from app.core.exceptions import (
     ReGenRAGError,
     RetrievalError,
     SessionNotFoundError,
+    SessionNotActiveError,
 )
 from app.db.database import get_db
 from app.services import rag_service
@@ -31,6 +33,12 @@ router = APIRouter(prefix="/sessions/{session_id}", tags=["query"])
 @router.post(
     "/query",
     response_model=QueryResponse,
+    responses={
+        502: {
+            "model": APIErrorResponse,
+            "description": "The LLM provider timed out, failed, or returned an unusable response.",
+        },
+    },
     summary="Ask a question against the session's processed documents",
 )
 def query_session(
@@ -43,6 +51,10 @@ def query_session(
     except SessionNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except SessionNotActiveError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     except NoProcessedDocumentError as exc:
         raise HTTPException(

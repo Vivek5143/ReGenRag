@@ -2,11 +2,7 @@
 
 **Self-healing Retrieval-Augmented Generation for reliable, evidence-grounded document intelligence.**
 
-> **Current version: Phase 7 — Evaluation**
->
-> The RAG pipeline (PDF parsing, chunking, embeddings, vector search, LLM calls,
-> grounded generation, retrieval grading, self-healing retry loop, evaluation) is implemented
-> and verified. Phase 8 (UI + Production Hardening) is the next milestone.
+> **Phase 8 — UI and reliability work in progress**
 > See [Current project status](#current-project-status).
 
 ## What is ReGenRAG?
@@ -135,7 +131,7 @@ cp .env.example .env        # then set DATABASE_URL (and optionally TEST_DATABAS
 alembic upgrade head        # create the schema (sessions, documents, chunks)
 
 uvicorn app.main:app --reload --port 8000
-# -> http://localhost:8000/health  => {"status":"ok","service":"ReGenRAG","database":"connected"}
+# -> http://127.0.0.1:8000/ready  => {"status":"ok","service":"ReGenRAG","database":"connected"}
 ```
 
 API endpoints (Phase 1):
@@ -168,13 +164,16 @@ npm run dev
 # -> http://localhost:5173
 ```
 
+Vite connects directly to `http://127.0.0.1:8000` in development. Set
+`VITE_API_BASE_URL` in `frontend/.env` to override the API origin before
+starting Vite or building. Production defaults to the frontend origin.
 `npm run build` produces a production build in `frontend/dist/`.
 
 ### Full stack with Docker
 
 ```bash
 docker compose up --build
-# backend  -> http://localhost:8000
+# backend  -> http://127.0.0.1:8000
 # frontend -> http://localhost:5173
 # postgres -> localhost:5432 (user/pass/db: regenrag)
 ```
@@ -204,8 +203,10 @@ The following are in place:
   - Document upload service with safe, server-generated, session-scoped
     filenames (`<session>/<document>.pdf`), PDF + MIME + size validation, and
     path-traversal protection.
-  - Cleanup service (idempotent) that removes documents, chunks, and uploaded
-    files for expired/closed sessions. No scheduler yet — callable on demand.
+  - **End Session** removes uploaded files, documents and chunks immediately.
+    The API also sweeps expired sessions every 60 seconds, including overdue
+    sessions from previous runs. Set `SESSION_CLEANUP_INTERVAL_SECONDS=0`
+    to disable the periodic sweep when operating an external scheduler.
   - PDF ingestion pipeline: load → chunk → embed → store in pgvector.
   - Vector retrieval with cosine similarity search and configurable top-k.
   - Retrieval grading: deterministic similarity gating + LLM-based relevance grading.
@@ -219,10 +220,10 @@ The following are in place:
     healing metadata in API response (healed, attempts, healing_steps, grounding_score, retry_exhausted).
   - API endpoints for sessions, document upload, and query under `/api/v1`,
     returning structured Pydantic models that never expose internal storage paths.
-  - `GET /health` now reports database connectivity (200/`connected` or
-    503/`disconnected`) without leaking credentials.
-  - A minimal React + TypeScript + Vite page to start a session, upload PDFs,
-    and list uploaded documents.
+  - `GET /health` reports liveness. `GET /ready` checks database connectivity.
+    `GET /metrics` returns per-process HTTP and RAG timing summaries, actual
+    retries, successful recoveries and counts of failed grading attempts.
+  - The React UI supports PDF uploads, queries, citations and recovery traces.
   - A test suite that runs against an isolated PostgreSQL test database with
     **no** LLM keys, **no** embedding downloads, and **no** network access.
   - Docker Compose with frontend, backend, and a pgvector-ready PostgreSQL.
@@ -261,20 +262,26 @@ Answer                                 Sufficient?
 
 ### Running Evaluation
 
+Upload the evaluation PDF to a new session and copy its full UUID from the
+Create Session network response. Replace `SESSION_UUID` below. Both pipelines
+use the configured LLM. The bundled cases expect `ARATI_DHURI.pdf` and the
+evidence phrases in `data/evaluation/cases.json`. For your own PDF, adapt the
+queries, source filenames and labels to the actual text.
+
 From the repository root:
 ```bash
-python -m backend.app.evaluation.main --dataset data/evaluation/cases.json --out results/
+python -m backend.app.evaluation.main --dataset data/evaluation/cases.json --session-id SESSION_UUID --out results/
 ```
 
 From the backend directory:
 ```bash
 cd backend
-python -m app.evaluation.main --dataset ../data/evaluation/cases.json --out ../results/
+python -m app.evaluation.main --dataset ../data/evaluation/cases.json --session-id SESSION_UUID --out ../results/
 ```
 
 Generate a sample dataset:
 ```bash
-python -m backend.app.evaluation.main --dataset data/evaluation/cases.json --out results/ --create-sample
+python -m backend.app.evaluation.main --dataset data/evaluation/sample.json --out results/ --create-sample
 ```
 
 ### Output
@@ -389,8 +396,13 @@ The evaluation dataset (`data/evaluation/cases.json`) contains cases across cate
 - E: Irrelevant query (no relevant chunks)
 - F: Grounding failure / recovery case
 
-Each case specifies `relevant_chunk_ids` (oracle ground truth for retrieval metrics)
-and `expected_answer` (reference for correctness/grounding evaluation).
+Each case needs a unique `id`. An explicit `session_id` takes precedence over
+`--session-id`. Older cases can use their UUID-shaped `id` as the session ID.
+Use `relevant_chunk_ids` for known chunk UUIDs or `relevant_phrases` for
+re-uploaded documents. Each phrase must occur in a processed chunk after
+case and whitespace normalization. The union of matching chunks supplies
+the retrieval labels. An empty list marks a question with no expected evidence.
+Replace generated sample UUIDs with your actual labels before evaluation.
 
 ---
 
@@ -418,14 +430,18 @@ Sufficient Retrieval?
 
 - `MAX_RAG_RETRIES=2` (configurable via `MAX_RAG_RETRIES` in `.env`)
 - Maximum total attempts = 3 (initial + 2 retries)
-- **Similarity remains the hard retrieval acceptance gate.**
-- **LLM relevance is informational and cannot bypass the similarity gate.**
+- A relevant chunk identified by the LLM can qualify evidence below the similarity threshold.
+- Each Gemini call gets one shared retry for a read timeout, protocol disconnect,
+  or HTTP 503 without a provider-specified `Retry-After` delay.
+  Set `GEMINI_READ_TIMEOUT_SECONDS` in `backend/.env` to adjust the wait between
+  response reads (default 90 seconds per attempt). A retry can incur another
+  provider charge. It does not consume a RAG retry or repeat retrieval.
 - `NO_RESULTS` is handled as a controlled failure.
 - **No fallback answer generation** is allowed when retrieval remains insufficient.
 - The **original user question** is used for final answer generation.
 - Query rewriting is performed when retrieval is insufficient.
 - Re-retrieval uses the rewritten query.
-- Retry stops when retrieval succeeds, grounding succeeds, or the retry limit is exhausted.
+- The API returns a generated answer only after it passes grounding. Failed recovery returns a refusal.
 
 ### Phase 6 Healing Actions
 
@@ -443,8 +459,8 @@ The retrieval gate was manually verified. Important verified behavior:
 
 ```text
 Similarity PASS → generation allowed
-Similarity FAIL → healing triggered
-LLM relevance PASS alone → cannot bypass similarity gate
+Similarity FAIL + LLM relevance PASS → generation allowed
+Similarity FAIL + LLM relevance FAIL → recovery attempted when chunks exist
 Max retries reached → no fallback generation
 ```
 

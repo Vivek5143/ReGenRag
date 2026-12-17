@@ -95,16 +95,14 @@ def _parse_judgement(chunk_id: uuid.UUID, raw: str) -> ChunkRelevance:
     parsed = _extract_json_object(raw)
     if parsed is None:
         logger.warning(
-            "llm relevance output unparseable chunk_id=%s output=%r",
-            chunk_id, raw[:200],
+            "llm relevance output unparseable chunk_id=%s", chunk_id,
         )
         return ChunkRelevance(chunk_id=chunk_id, relevant=False, parse_failed=True)
 
     relevant = _coerce_bool(parsed.get("relevant"))
     if relevant is None:
         logger.warning(
-            "llm relevance output missing valid 'relevant' chunk_id=%s output=%r",
-            chunk_id, raw[:200],
+            "llm relevance output missing valid 'relevant' chunk_id=%s", chunk_id,
         )
         return ChunkRelevance(chunk_id=chunk_id, relevant=False, parse_failed=True)
 
@@ -137,14 +135,18 @@ def grade_relevance(
             raw = llm_client.complete(
                 prompt_text, max_tokens=settings.llm_max_tokens
             )
-        except LLMError:
+        except LLMError as exc:
+            logger.warning(
+                "llm relevance grading failed chunk_id=%s error=%s",
+                chunk.chunk_id, type(exc.__cause__ or exc).__name__,
+            )
             raise
         except Exception as exc:
             logger.error(
                 "llm relevance grading call failed chunk_id=%s error=%s",
-                chunk.chunk_id, exc, exc_info=True,
+                chunk.chunk_id, type(exc).__name__,
             )
-            raise LLMError(f"LLM relevance grading failed: {exc}") from exc
+            raise LLMError("LLM relevance grading failed.") from exc
         judgements.append(_parse_judgement(chunk.chunk_id, raw))
 
     relevant_count = sum(1 for j in judgements if j.relevant)

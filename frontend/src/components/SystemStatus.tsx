@@ -1,94 +1,47 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { fetchSystemStatus } from "../services/api";
+import type { SystemStatus as Status } from "../types/query";
 
-interface SystemStatusProps {
-  status?: {
-    health: { status: string; service: string };
-    ready: { status: string; service: string; database: string };
-  };
-}
-
-export default function SystemStatus({ status }: SystemStatusProps) {
-  const [systemStatus, setSystemStatus] = useState<SystemStatusProps["status"] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [lastChecked, setLastChecked] = useState<Date | null>(null);
+export default function SystemStatus() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [lastChecked, setLastChecked] = useState<Date>();
+  const container = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
-    if (!status) {
-      const fetchStatus = async () => {
-        try {
-          const result = await fetchSystemStatus();
-          setSystemStatus(result);
-          setLastChecked(new Date());
-        } catch (err) {
-          setError("Unable to connect to backend");
-          setSystemStatus(undefined);
-        }
-      };
-
-      fetchStatus();
-      const interval = setInterval(fetchStatus, 10000);
-      return () => clearInterval(interval);
-    } else {
-      setSystemStatus(status);
+    let stopped = false;
+    let timer: number;
+    async function check() {
+      const next = await fetchSystemStatus().catch(() => null);
+      if (stopped) return;
+      setStatus(next);
       setLastChecked(new Date());
+      timer = window.setTimeout(check, 10000);
     }
-  }, [status]);
-
-  if (!systemStatus && !status) {
-    return null;
-  }
-
-  const currentStatus = systemStatus || status;
-  if (!currentStatus) {
-    return null;
-  }
-
-  const getStatusClass = (statusStr: string): string => {
-    switch (statusStr.toLowerCase()) {
-      case "ok":
-      case "ready":
-        return "ok";
-      case "degraded":
-        return "warning";
-      case "error":
-        return "error";
-      default:
-        return "ok";
+    void check();
+    function dismiss(event: Event) {
+      if (container.current && !container.current.contains(event.target as Node)) container.current.open = false;
     }
-  };
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, []);
 
+  const online = status?.health.status === "ok" && ["ok", "ready"].includes(status.ready.status);
+  const state = !lastChecked ? "Checking" : online ? "System online" : status ? "Degraded" : "Offline";
   return (
-    <div className="card" style={{ marginBottom: "1rem" }}>
-      <div className="status-grid">
-        <div className="status-item">
-          <div className="status-label">API</div>
-          <div className={`status-value ${getStatusClass(currentStatus.health.status)}`}>
-            {currentStatus.health.status.toUpperCase()}
-          </div>
-          <div className="status-detail">{currentStatus.health.service}</div>
-        </div>
-
-        <div className="status-item">
-          <div className="status-label">Database</div>
-          <div className={`status-value ${getStatusClass(currentStatus.ready.status)}`}>
-            {currentStatus.ready.status.toUpperCase()}
-          </div>
-          <div className="status-detail">{currentStatus.ready.database}</div>
-        </div>
+    <details className="system" ref={container} onKeyDown={e => {
+      if (e.key === "Escape") e.currentTarget.open = false;
+    }}>
+      <summary><span className={`dot ${online ? "ok" : lastChecked ? "off" : ""}`} />{state}<ChevronDown size={14} /></summary>
+      <div className="system-popover">
+        <p>API <strong>{status?.health.status ?? "Unavailable"}</strong></p>
+        <p>Database <strong>{status?.ready.database ?? "Unavailable"}</strong></p>
+        {lastChecked && <small>Last checked at {lastChecked.toLocaleTimeString()}</small>}
       </div>
-
-      {lastChecked && (
-        <p className="muted" style={{ textAlign: "center", fontSize: "0.75rem", marginTop: "0.75rem" }}>
-          Last checked: {lastChecked.toLocaleTimeString()}
-        </p>
-      )}
-
-      {error && (
-        <p className="error" style={{ textAlign: "center", marginTop: "0.5rem" }}>
-          {error}
-        </p>
-      )}
-    </div>
+    </details>
   );
 }

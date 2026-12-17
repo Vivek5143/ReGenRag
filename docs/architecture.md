@@ -97,7 +97,7 @@ The workflow state contract lives in `backend/app/graph/state.py`.
 | Evaluation         | `app/evaluation/`               | Retrieval/answer metrics (future)       |
 | Frontend           | `frontend/src/`                 | React UI (upload, chat, trace, sources) |
 
-## Frontend flow (planned)
+## Frontend flow
 
 ```text
 Document Upload  ->  Document List  ->  Chat Interface
@@ -114,8 +114,10 @@ Document Upload  ->  Document List  ->  Chat Interface
 - PostgreSQL with pgvector stores sessions, chunks, and embeddings.
 - Uploaded files live under `data/uploads/`; processed artifacts under
   `data/processed/`.
-- A background cleanup job (or lazy expiry check) deletes expired sessions and
-  their artifacts (PDFs, chunks, embeddings) in a later phase.
+- Closing a session removes its PDFs, documents, chunks and embeddings.
+  The FastAPI lifespan task performs the same cleanup for expired sessions
+  every `SESSION_CLEANUP_INTERVAL_SECONDS` (default 60). Session metadata
+  retains the closed or expired status.
 
 ## Tech stack
 

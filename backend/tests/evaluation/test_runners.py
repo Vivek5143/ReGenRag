@@ -2,13 +2,80 @@
 
 import pytest
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from app.evaluation.baseline_runner import run_baseline
 from app.evaluation.regenrag_runner import run_regenrag
 from app.evaluation.model import EvalCase
+from app.evaluation.dataset import load_cases, save_cases
+from app.evaluation.main import _prepare_cases, _run_evaluation
 from app.evaluation.result import EvalResult
 from app.retrieval.vector_store import RetrievedChunk
+from tests.factories import pdf_bytes
+
+
+def test_bundled_cases_use_uploaded_session_and_real_labels(client, db_session, monkeypatch):
+    session = client.post("/api/v1/sessions").json()
+    session_id = uuid.UUID(session["session_id"])
+    pdf = pdf_bytes(
+        "Professional Summary: Billing Executive and Purchase Executive.",
+        "Software: SAP, Oracle and Excel.",
+    )
+    upload = client.post(
+        f"/api/v1/sessions/{session_id}/documents",
+        files={"file": ("ARATI_DHURI.pdf", pdf, "application/pdf")},
+    )
+    assert upload.status_code == 201
+    cases = load_cases(Path(__file__).resolve().parents[3] / "data/evaluation/cases.json")
+    prepared = _prepare_cases(db_session, cases, session_id)
+    assert all(case.session_id == session_id for case in prepared)
+    assert [len(case.relevant_chunk_ids) for case in prepared] == [1, 1, 0, 1, 1, 0]
+    assert prepared[0].relevant_chunk_ids != prepared[4].relevant_chunk_ids
+    with pytest.raises(ValueError, match="needs evidence labels"):
+        _prepare_cases(db_session, [EvalCase(id="unlabelled", query="Where?")], session_id)
+    with pytest.raises(ValueError, match="unmatched evidence phrase"):
+        wrong_pdf = EvalCase(id="wrong", query="Where?", relevant_phrases=["Missing label"])
+        _prepare_cases(db_session, [wrong_pdf], session_id)
+
+    # Exercise both real runners without provider calls or model downloads.
+    from app.generation import llm
+    from app.retrieval import retriever
+    from app.db.models.document_chunk import DocumentChunk
+
+    for chunk in db_session.query(DocumentChunk).all():
+        chunk.embedding = [1.0] + [0.0] * 383
+    db_session.commit()
+    monkeypatch.setattr(retriever, "embed_query", lambda _: [1.0] + [0.0] * 383)
+    fake = MagicMock()
+    fake.complete.return_value = '{"relevant": true, "score": 1.0}'
+    monkeypatch.setattr(llm, "_client", fake)
+    report = _run_evaluation(cases, db_session=db_session, session_id=session_id)
+    assert [row.case_id for row in report.per_case_comparisons] == [case.id for case in cases]
+    assert report.per_case_comparisons[0].regen_hit_rate == 1.0
+    assert report.per_case_comparisons[4].baseline_hit_rate == 1.0
+    # The baseline has no grounding judge. Equal retrieval is still a tie.
+    assert report.per_case_comparisons[0].status == "Unchanged"
+
+
+def test_named_case_requires_session_and_round_trips(tmp_path):
+    case = EvalCase(id="question-1", query="Where?", metadata={"category": "A"})
+    with pytest.raises(ValueError, match="--session-id"):
+        case.resolve_session_id()
+    case.session_id = uuid.uuid4()
+    path = tmp_path / "named.json"
+    save_cases([case], path)
+    loaded = load_cases(path)[0]
+    assert loaded.resolve_session_id() == case.session_id
+    assert loaded.id == case.id
+
+
+def test_unknown_session_does_not_produce_zero_scored_report(db_session):
+    from app.core.exceptions import SessionNotFoundError
+
+    case = EvalCase(id="question-1", query="Where?", session_id=uuid.uuid4())
+    with pytest.raises(SessionNotFoundError):
+        _run_evaluation([case], db_session=db_session)
 
 
 @pytest.fixture

@@ -44,29 +44,25 @@ def _extract_json_object(text: str) -> dict | None:
 
 def _parse_score(value: object) -> float | None:
     """Coerce a parsed JSON value to a float in [0, 1], or None."""
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
-    if isinstance(value, (int, float)):
-        return max(0.0, min(1.0, float(value)))
-    if isinstance(value, str):
-        try:
-            f = float(value.strip())
-            return max(0.0, min(1.0, f))
-        except ValueError:
-            return None
-    return None
+    try:
+        score = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return score if 0.0 <= score <= 1.0 else None
 
 
 def _parse_grounding(raw: str) -> GroundingResult:
     """Parse one LLM response into a GroundingResult, never raising."""
     parsed = _extract_json_object(raw)
     if parsed is None:
-        logger.warning("grounding output unparseable output=%r", raw[:200])
+        logger.warning("grounding output unparseable")
         return GroundingResult(score=0.0, parse_failed=True)
 
     score = _parse_score(parsed.get("score"))
     if score is None:
-        logger.warning("grounding output missing valid 'score' output=%r", raw[:200])
+        logger.warning("grounding output missing valid 'score'")
         return GroundingResult(score=0.0, parse_failed=True)
 
     reason = parsed.get("reason")
@@ -101,10 +97,11 @@ def grade_grounding(
     prompt_text = build_grounding_prompt(question, evidence, answer)
     try:
         raw = llm_client.complete(prompt_text, max_tokens=settings.llm_max_tokens)
-    except LLMError:
+    except LLMError as exc:
+        logger.warning("grounding call failed error=%s", type(exc.__cause__ or exc).__name__)
         raise
     except Exception as exc:
-        logger.error("grounding call failed error=%s", exc, exc_info=True)
-        raise LLMError(f"Grounding evaluation failed: {exc}") from exc
+        logger.error("grounding call failed error=%s", type(exc).__name__)
+        raise LLMError("Grounding evaluation failed.") from exc
 
     return _parse_grounding(raw)

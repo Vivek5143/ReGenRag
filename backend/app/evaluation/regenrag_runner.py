@@ -54,7 +54,6 @@ from sqlalchemy.orm import Session as DbSession
 from ..core.config import settings
 from .result import EvalResult
 from .model import EvalCase
-from ..services.rag_service import answer_question
 from ..retrieval.vector_store import RetrievedChunk
 from .metrics import compute_retrieval_metrics
 
@@ -93,7 +92,7 @@ def run_regenrag(db: DbSession, case: EvalCase) -> EvalResult:
     from ..services.rag_service import answer_question
     rag_answer = answer_question(
         db,
-        session_id=uuid.UUID(case.id),
+        session_id=case.resolve_session_id(),
         question=case.query,
     )
 

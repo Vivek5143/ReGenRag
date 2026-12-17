@@ -1,7 +1,4 @@
-# ReGenRAG — Docker Compose (development foundation)
-
-# Phase 0: brings up the frontend and backend alongside a PostgreSQL instance
-# prepared for pgvector. No RAG pipeline services yet.
+# ReGenRAG local development stack
 
 services:
   backend:
@@ -10,7 +7,9 @@ services:
     environment:
       - APP_NAME=ReGenRAG
       - APP_ENV=development
-      - DATABASE_URL=postgresql+psycopg://regenrag:regenrag@postgres:5432/regenrag
+      - DATABASE_URL=postgresql+psycopg2://regenrag:regenrag@postgres:5432/regenrag
+      - UPLOAD_DIR=/data/uploads
+      - PROCESSED_DIR=/data/processed
     env_file:
       - ./backend/.env
     volumes:
@@ -18,6 +17,12 @@ services:
       - ./data/processed:/data/processed
     ports:
       - "8000:8000"
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     depends_on:
       postgres:
         condition: service_healthy
@@ -28,10 +33,11 @@ services:
     ports:
       - "5173:5173"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: regenrag
       POSTGRES_PASSWORD: regenrag
@@ -40,8 +46,6 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-    # pgvector is applied via the image's init scripts when the extension is
-    # introduced in a later phase.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U regenrag -d regenrag"]
       interval: 5s

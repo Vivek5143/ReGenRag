@@ -3,6 +3,12 @@
 See ``app.evaluation.model``, ``app.evaluation.metrics``,
 ``app.evaluation.result``, and ``app.evaluation.evaluator`` for the public API.
 """
+import sys
+
+# Support the documented repository-root CLI as well as `python -m app.evaluation.main`.
+if __name__ == "backend.app.evaluation":
+    sys.modules.setdefault("app", sys.modules["backend.app"])
+
 from .evaluator import (
     AnswerEvaluator,
     evaluate_case,

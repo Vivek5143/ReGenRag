@@ -1,82 +1,79 @@
-import { useState, useEffect } from "react";
-import QueryForm from "../components/QueryForm";
+import { useEffect, useRef, useState } from "react";
+import { LoaderCircle, Upload } from "lucide-react";
 import AnswerPanel from "../components/AnswerPanel";
-import SourcesPanel from "../components/SourcesPanel";
-import RetrievalAnalysis from "../components/RetrievalAnalysis";
-import SystemStatus from "../components/SystemStatus";
-import { querySession } from "../services/api";
+import QueryForm from "../components/QueryForm";
 import type { QueryResponse } from "../types/query";
+import type { Workspace } from "../useWorkspace";
 
-interface QueryPageProps {
-  sessionId: string;
+interface Exchange {
+  question: string;
+  result: QueryResponse;
 }
 
-export default function QueryPage({ sessionId }: QueryPageProps) {
-  const [response, setResponse] = useState<QueryResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [systemStatus, setSystemStatus] = useState<any>(null);
+interface Props {
+  workspace: Workspace;
+  onUpload: () => void;
+}
 
-  // Fetch system status periodically
+export default function QueryPage({ workspace, onUpload }: Props) {
+  const { session, ready, busy, processing, uploading, documents, ask, error } = workspace;
+  const [history, setHistory] = useState<Exchange[]>([]);
+  const [pending, setPending] = useState("");
+  const latest = useRef<HTMLElement>(null);
+  const loading = processing || uploading;
+  const empty = !history.length && !pending;
+
   useEffect(() => {
-    const fetchStatus = async () => {
-      try {
-        const status = await (window as any).fetchSystemStatus();
-        setSystemStatus(status);
-      } catch (err) {
-        // Silently fail for status checks
-      }
-    };
+    latest.current?.scrollIntoView({ block: "start" });
+  }, [history, pending]);
 
-    const interval = setInterval(fetchStatus, 5000);
-    fetchStatus();
-    return () => clearInterval(interval);
-  }, []);
-
-  const handleSubmit = async (question: string) => {
+  async function submit(question: string) {
+    setPending(question);
     try {
-      const result = await querySession(sessionId, { question });
-      setResponse(result);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Query failed");
-      setResponse(null);
+      const result = await ask(question);
+      setHistory(previous => [...previous, { question, result }]);
+    } finally {
+      setPending("");
     }
-  };
+  }
 
   return (
-    <div className="query-page">
-      <div className="page-header">
-        <h1>Ask Your Documents</h1>
-        <p className="subtitle">
-          ReGenRAG evaluates evidence and automatically recovers when initial
-          retrieval is insufficient.
-        </p>
-      </div>
-
-      <SystemStatus status={systemStatus} />
-
-      <div className="query-layout">
-        <div className="query-input-section">
-          <QueryForm
-            onSubmit={handleSubmit}
-            onError={(err) => setError(err instanceof Error ? err.message : "Unknown error")}
-          />
-
-          {error && (
-            <div className="alert alert-error">
-              {error}
-            </div>
-          )}
-        </div>
-
-        {response && (
-          <div className="query-results">
-            <AnswerPanel answer={response.answer} />
-            <SourcesPanel sources={response.sources} />
-            <RetrievalAnalysis response={response} />
+    <>
+      <div className={`chat-scroll ${empty ? "welcome" : ""}`}>
+        {empty ? (
+          <div className="hero">
+            <img src="/documents.svg" className="artwork" alt="" draggable={false} />
+            <h1>{ready ? "What would you like to know?" : "Chat with your documents"}</h1>
+            <p>
+              {ready ? "Ask a question or pick a suggestion to explore your PDFs."
+                : loading ? "We’re preparing your PDF for questions."
+                : "Upload a PDF to get answers with references to the original pages."}
+            </p>
+            {!ready && (
+              <button className="primary upload-button" disabled={!session || busy || !!loading} onClick={onUpload}>
+                {loading || (!session && !error) ? <LoaderCircle className="spin" size={18} /> : <Upload size={18} />}
+                {loading ? "Processing PDF…" : !session && !error ? "Connecting…" : "Upload PDF"}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="thread" role="log" aria-label="Document questions and answers">
+            {history.map(({ question, result }, index) => (
+              <article key={index} ref={index === history.length - 1 && !pending ? latest : null}>
+                <p className="question">{question}</p>
+                <AnswerPanel result={result} documents={documents} />
+              </article>
+            ))}
+            {pending && (
+              <article ref={latest}>
+                <p className="question">{pending}</p>
+                <p className="thinking" role="status"><LoaderCircle className="spin" size={17} /> Checking your documents…</p>
+              </article>
+            )}
           </div>
         )}
       </div>
-    </div>
+      <QueryForm onSubmit={submit} onUpload={onUpload} workspace={workspace} suggestions={empty} />
+    </>
   );
 }

@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.core.config import settings
 from .result import EvalResult, EvalRunResult
 
 
@@ -91,6 +92,7 @@ def compare_runs(
     """Compare baseline run results against ReGenRAG run results."""
     baseline_map = {r.case_id: r for r in baseline_run.results}
     regen_map = {r.case_id: r for r in regen_run.results}
+    threshold = (metadata or {}).get("config", {}).get("grounding_threshold", settings.grounding_threshold)
 
     all_case_ids = sorted(set(baseline_map.keys()) | set(regen_map.keys()))
 
@@ -130,8 +132,8 @@ def compare_runs(
         # Check recovery & improvement status
         # Baseline failed retrieval (hit_rate == 0), but ReGenRAG succeeded (hit_rate > 0)
         # OR baseline grounding failed/low, but regen succeeded.
-        b_failed = b_hr == 0.0 or (b_g is not None and b_g < 0.7)
-        r_succeeded = r_hr > 0.0 and (r_g is None or r_g >= 0.7)
+        b_failed = b_hr == 0.0 or (b_g is not None and b_g < threshold)
+        r_succeeded = r_hr > 0.0 and (r_g is None or r_g >= threshold)
 
         if b_failed:
             requires_recovery_count += 1
@@ -149,13 +151,12 @@ def compare_runs(
             status = "Unchanged"
             unchanged_count += 1
         else:
-            # At least one succeeded in retrieval - use composite score
-            # Handle None grounding scores by treating them as 0.0 for comparison
-            b_grounding_for_score = b_g if b_g is not None else 0.0
-            r_grounding_for_score = r_g if r_g is not None else 0.0
-
-            b_score = b_hr + b_mrr + b_ndcg + b_grounding_for_score
-            r_score = r_hr + r_mrr + r_ndcg + r_grounding_for_score
+            # Only compare metrics measured by both pipelines.
+            b_score = b_hr + b_mrr + b_ndcg
+            r_score = r_hr + r_mrr + r_ndcg
+            if b_g is not None and r_g is not None:
+                b_score += b_g
+                r_score += r_g
 
             if r_score > b_score:
                 status = "Improved"

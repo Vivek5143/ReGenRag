@@ -7,7 +7,9 @@ credentials are ever used.
 """
 
 import uuid
+from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from app.core.config import settings
@@ -88,6 +90,11 @@ def _seed_processed_document(db_session, session_id):
 def test_query_successful(client, db_session, monkeypatch):
     session_id = _session_id(client)
     _seed_processed_document(db_session, session_id)
+    monkeypatch.setattr(
+        rag_service.grounding,
+        "grade_grounding",
+        lambda *args: rag_service.grounding.GroundingResult(score=1.0),
+    )
 
     # Ensure deterministic, non-zero query embeddings so pgvector cosine
     # similarity is finite and the Phase 4 similarity sufficiency gate passes.
@@ -105,12 +112,50 @@ def test_query_successful(client, db_session, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["answer"] == "This document appears to cover the topic."
+    assert body["grounding_score"] == 1.0
+    assert body["attempts"] == 1
     assert len(body["sources"]) >= 1
     for source in body["sources"]:
         assert "page_number" in source
         assert "chunk_index" in source
         assert "document_id" in source
         assert "chunk_id" in source
+
+
+def test_query_never_returns_answer_when_judge_output_is_invalid(client, db_session, monkeypatch):
+    session_id = _session_id(client)
+    _seed_processed_document(db_session, session_id)
+    monkeypatch.setattr(rag_service.retriever, "embed_query", lambda q: _vec(1.0))
+    monkeypatch.setattr(settings, "max_rag_retries", 2)
+    before = client.get("/metrics").json()["rag"]
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/query", json={"question": "What is this about?"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer"] == rag_service._INSUFFICIENT_EVIDENCE_ANSWER
+    assert body["attempts"] == 3
+    assert body["retry_exhausted"] is True
+    after = client.get("/metrics").json()["rag"]
+    assert after["retry_count_total"] == before["retry_count_total"] + 2
+    assert after["healing_count_total"] == before["healing_count_total"]
+    assert after["failure_by_category"]["LOW_GROUNDING"] == before["failure_by_category"].get("LOW_GROUNDING", 0) + 3
+    for stage in ("generation_latency_seconds", "grounding_latency_seconds"):
+        assert after[stage]["count"] == before[stage]["count"] + 3
+
+
+def test_query_rejects_expired_session(client, db_session):
+    from datetime import datetime, timedelta, timezone
+    from app.db.models.session import Session
+
+    session_id = _session_id(client)
+    session = db_session.get(Session, uuid.UUID(session_id))
+    session.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db_session.commit()
+    response = client.post(f"/api/v1/sessions/{session_id}/query", json={"question": "Example?"})
+    assert response.status_code == 409
+    db_session.refresh(session)
+    assert session.expires_at < datetime.now(timezone.utc)
 
 
 def test_query_invalid_session(client):
@@ -183,7 +228,84 @@ def test_query_no_retrieved_chunks_is_graceful(client, db_session, monkeypatch):
     assert body["retrieval_grading"]["sufficient"] is False
 
 
+@pytest.mark.parametrize("error_type", [httpx.RemoteProtocolError, httpx.ReadTimeout])
+def test_gemini_transport_failure_during_relevance_does_not_trigger_rag_retries(
+    client, db_session, monkeypatch, caplog, error_type
+):
+    session_id = _session_id(client)
+    _seed_processed_document(db_session, session_id)
+    monkeypatch.setattr(settings, "max_rag_retries", 2)
+    monkeypatch.setattr(rag_service.retriever, "embed_query", lambda _: _vec(-1.0))
+    gemini = llm_module.GeminiClient(model="m", api_key="test-secret", base_url="https://example.com")
+    monkeypatch.setattr(llm_module, "_client", gemini)
+    post = Mock(side_effect=error_type("test-secret"))
+    monkeypatch.setattr(llm_module.httpx, "post", post)
+    monkeypatch.setattr(llm_module.time, "sleep", lambda _: None)
+    rewrite = Mock()
+    monkeypatch.setattr(rag_service.query_rewriter, "rewrite_query", rewrite)
+    monkeypatch.setattr(rag_service.llm_grader.logger, "propagate", True)
+    monkeypatch.setattr(llm_module.logger, "propagate", True)
+
+    before = client.get("/metrics").json()["rag"]
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/query", json={"question": "private question"}
+    )
+    assert response.status_code == 502
+    assert "after one retry" in response.text
+    assert "test-secret" not in response.text + caplog.text
+    assert "private question" not in caplog.text
+    assert "relevance grading failed" in caplog.text
+    assert error_type.__name__ in caplog.text
+    assert response.json()["error"]["request_id"] == response.headers["x-request-id"]
+    assert post.call_count == 2
+    rewrite.assert_not_called()
+    after = client.get("/metrics").json()["rag"]
+    assert after["retry_count_total"] == before["retry_count_total"]
+    assert after["retrieval_latency_seconds"]["count"] == before["retrieval_latency_seconds"]["count"] + 1
+
+
+def test_gemini_recovers_from_read_timeout_during_relevance(client, db_session, monkeypatch):
+    session_id = _session_id(client)
+    _seed_processed_document(db_session, session_id)
+    monkeypatch.setattr(rag_service.retriever, "embed_query", lambda _: _vec(1.0))
+    gemini = llm_module.GeminiClient(model="m", api_key="test-secret", base_url="https://example.com")
+    monkeypatch.setattr(llm_module, "_client", gemini)
+
+    def reply(text):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://example.com"),
+            json={"candidates": [{"content": {"parts": [{"text": text}]}}]},
+        )
+
+    post = Mock(side_effect=[
+        httpx.ReadTimeout("slow read"),
+        reply('{"relevant":true}'),
+        reply('{"relevant":false}'),
+        reply("Quarterly revenue."),
+        reply('{"score":1.0}'),
+    ])
+    monkeypatch.setattr(llm_module.httpx, "post", post)
+    monkeypatch.setattr(llm_module.time, "sleep", lambda _: None)
+    response = client.post(
+        f"/api/v1/sessions/{session_id}/query", json={"question": "What does the report analyze?"}
+    )
+    assert response.status_code == 200
+    assert response.json()["answer"] == "Quarterly revenue."
+    assert response.json()["attempts"] == 1
+    assert response.json()["healing_steps"] == []
+    assert post.call_count == 5
+
+
+def test_query_documents_provider_failure(client):
+    schema = client.get("/openapi.json").json()
+    operation = schema["paths"]["/api/v1/sessions/{session_id}/query"]["post"]
+    response = operation["responses"]["502"]
+    assert response["content"]["application/json"]["schema"]["$ref"] == "#/components/schemas/APIErrorResponse"
+
+
 def test_query_llm_failure_returns_502(client, db_session, monkeypatch):
+    before = client.get("/metrics").json()["rag"]
     session_id = _session_id(client)
     _seed_processed_document(db_session, session_id)
     monkeypatch.setattr(
@@ -195,6 +317,11 @@ def test_query_llm_failure_returns_502(client, db_session, monkeypatch):
     )
 
     assert response.status_code == 502
+    after = client.get("/metrics").json()["rag"]
+    assert after["requests_total"] == before["requests_total"] + 1
+    for stage in ("request_duration_seconds", "retrieval_latency_seconds", "grading_latency_seconds"):
+        assert after[stage]["count"] == before[stage]["count"] + 1
+    assert after["retry_count_total"] == before["retry_count_total"]
 
 
 def test_query_llm_not_configured_returns_503(client, db_session, monkeypatch):

@@ -1010,6 +1010,7 @@ def test_grounding_failure_then_retry_exhaustion(db_session, monkeypatch):
     assert result.healed is False
     assert result.retry_exhausted is True
     assert result.grounding_score == 0.3
+    assert result.answer == INSUFFICIENT_EVIDENCE_ANSWER
     # With max_retries=2, we should have at most 3 attempts
     assert result.attempts <= 3
     assert retrieve_calls["count"] <= 3

@@ -12,8 +12,10 @@ Required fields:
 
 Optional fields (populated from ``EvalCase`` model):
 - ``expected_answer`` (str, optional): reference answer for correctness checks
+- ``session_id`` (str, optional): active session UUID for this case
 - ``relevant_document_ids`` (list[str], optional): oracle document UUIDs
 - ``relevant_chunk_ids`` (list[str], optional): oracle chunk UUIDs
+- ``relevant_phrases`` (list[str], optional): evidence anchors for re-uploaded PDFs
 - ``difficulty`` (str, optional): ``easy``, ``medium``, ``hard``
 - ``metadata`` (dict, optional): arbitrary extra information
 
@@ -109,10 +111,12 @@ def _validate_and_create_case(item: dict[str, Any], index: int) -> EvalCase:
     # Build the EvalCase - it will validate UUIDs and other constraints
     return EvalCase(
         id=case_id,
+        session_id=item.get("session_id"),
         query=query,
         expected_answer=item.get("expected_answer"),
         relevant_document_ids=item.get("relevant_document_ids"),
         relevant_chunk_ids=item.get("relevant_chunk_ids"),
+        relevant_phrases=item.get("relevant_phrases"),
         metadata={
             "category": category,
             "difficulty": difficulty,
@@ -128,13 +132,15 @@ def save_cases(cases: list[EvalCase], path: Path) -> None:
         out.append(
             {
                 "id": c.id,
+                "session_id": str(c.session_id) if c.session_id else None,
                 "query": c.query,
                 "expected_answer": c.expected_answer,
+                "relevant_phrases": c.relevant_phrases,
                 "relevant_document_ids": (
                     [str(d) for d in c.relevant_document_ids] if c.relevant_document_ids else None
                 ),
                 "relevant_chunk_ids": (
-                    [str(c) for c in c.relevant_chunk_ids] if c.relevant_chunk_ids else None
+                    [str(chunk) for chunk in c.relevant_chunk_ids] if c.relevant_chunk_ids is not None else None
                 ),
                 "category": c.metadata.get("category") if c.metadata else None,
                 "difficulty": c.metadata.get("difficulty") if c.metadata else None,

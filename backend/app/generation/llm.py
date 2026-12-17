@@ -12,11 +12,12 @@ are shipped with no extra dependencies (httpx is already pinned):
 Tests swap the cached ``_client`` for a fake, mirroring how the embedder allows
 tests to install a fake model.
 
-Baseline only: a single call, no retries (retries belong to later phases).
+Gemini allows one retry for transient failures per call, independently of RAG recovery.
 """
 
 from __future__ import annotations
 
+import time
 from typing import Protocol
 
 import httpx
@@ -163,24 +164,59 @@ class GeminiClient:
             "x-goog-api-key": self.api_key,
         }
         url = f"{self.base_url}/models/{self.model}:generateContent"
-        try:
-            response = httpx.post(
-                url,
-                json=payload,
-                headers=headers,
-                timeout=httpx.Timeout(_REQUEST_TIMEOUT_SECONDS),
-            )
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise LLMError(_gemini_error_message(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise LLMError(f"LLM request failed: {exc}") from exc
+        timeout = httpx.Timeout(_REQUEST_TIMEOUT_SECONDS, read=settings.gemini_read_timeout_seconds)
+        for attempt in range(2):
+            try:
+                response = httpx.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=timeout,
+                )
+                response.raise_for_status()
+                break
+            except httpx.HTTPStatusError as exc:
+                # Never retry before a provider-specified backoff has elapsed.
+                if attempt == 0 and exc.response.status_code == 503 and "retry-after" not in exc.response.headers:
+                    logger.warning("Gemini unavailable status=503 attempt=1/2, retrying once")
+                    time.sleep(1.0)
+                    continue
+                message = _gemini_error_message(exc)
+                if self.api_key:
+                    message = message.replace(self.api_key, "[redacted]")
+                logger.warning("Gemini HTTP failure status=%d", exc.response.status_code)
+                raise LLMError(message) from exc
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
+                logger.warning(
+                    "Gemini transport failure error=%s attempt=%d/2 read_timeout_seconds=%g",
+                    type(exc).__name__, attempt + 1, timeout.read,
+                )
+                if attempt:
+                    if isinstance(exc, httpx.ReadTimeout):
+                        raise LLMError("Gemini request timed out (ReadTimeout) after one retry.") from exc
+                    raise LLMError("Gemini connection interrupted after one retry.") from exc
+                time.sleep(0.25)
+            except httpx.HTTPError as exc:
+                logger.warning("Gemini transport failure error=%s", type(exc).__name__)
+                raise LLMError(f"Gemini request failed ({type(exc).__name__}).") from exc
 
-        data = response.json()
         try:
-            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        except (KeyError, IndexError, TypeError) as exc:
-            raise LLMError(f"Unexpected LLM response shape: {exc}") from exc
+            data = response.json()
+            candidate = data["candidates"][0]
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                raise LLMError("Gemini reached the output token limit before completing its response.")
+            parts = candidate["content"]["parts"]
+            # A JSON verdict or rewrite may span several visible text parts.
+            text = "".join(
+                part["text"] for part in parts
+                if isinstance(part, dict) and "text" in part and not part.get("thought")
+            ).strip()
+            if not text:
+                raise LLMError("Gemini returned no usable text.")
+            return text
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            logger.warning("Gemini response parsing failed error=%s", type(exc).__name__)
+            raise LLMError("Unexpected LLM response shape from Gemini.") from exc
 
 
 def _build_client_from_settings() -> LLMClient:

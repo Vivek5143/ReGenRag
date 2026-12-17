@@ -30,11 +30,22 @@ class EvalCase(BaseModel):
     """
 
     id: str
+    session_id: uuid.UUID | None = None
     query: str
     expected_answer: Optional[str] = None
     relevant_document_ids: list[uuid.UUID] | None = None
     relevant_chunk_ids: list[uuid.UUID] | None = None
+    relevant_phrases: list[str] | None = None
     metadata: dict[str, Any] | None = None
+
+    def resolve_session_id(self) -> uuid.UUID:
+        """Older datasets used the session UUID itself as the case ID."""
+        if self.session_id is not None:
+            return self.session_id
+        try:
+            return uuid.UUID(self.id)
+        except ValueError as exc:
+            raise ValueError(f"Case {self.id} requires session_id or --session-id") from exc
 
     @field_validator("id")
     @classmethod

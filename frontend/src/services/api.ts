@@ -1,9 +1,4 @@
-/**
- * Thin API client for the ReGenRAG backend.
- *
- * All calls go through the Vite dev proxy (/api -> http://localhost:8000), so
- * the frontend makes no direct external requests in development.
- */
+/** Thin API client for the ReGenRAG backend. */
 
 import type {
   HealthStatus,
@@ -16,7 +11,18 @@ import type {
   SystemStatus,
 } from "../types/query";
 
-const BASE = "/api/v1";
+const API_ORIGIN = (
+  import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? "http://127.0.0.1:8000" : "")
+).replace(/\/+$/, "");
+const BASE = `${API_ORIGIN}/api/v1`;
+const HEALTH_URL = `${API_ORIGIN}/health`;
+const READY_URL = `${API_ORIGIN}/ready`;
+
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 async function handle<T>(response: Response): Promise<T> {
   if (response.status === 204) {
@@ -26,12 +32,17 @@ async function handle<T>(response: Response): Promise<T> {
     let detail = `HTTP ${response.status}`;
     try {
       const body = await response.json();
-      if (body?.detail) detail = String(body.detail);
+      const message = body?.error?.detail ?? body?.error?.message;
+      if (typeof message === "string" && message.trim()) {
+        detail = message;
+      } else if (body?.detail) {
+        detail = String(body.detail);
+      }
     } catch {
       // non-JSON error body; keep the status text
       detail = `${detail}: ${response.statusText}`;
     }
-    throw new Error(detail);
+    throw new ApiError(response.status, detail);
   }
   return response.json() as Promise<T>;
 }
@@ -84,17 +95,17 @@ export async function querySession(
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
-  return handle(await fetch("/health"));
+  return handle(await fetch(HEALTH_URL));
 }
 
 export async function fetchReady(): Promise<HealthStatus> {
-  return handle(await fetch("/ready"));
+  return handle(await fetch(READY_URL));
 }
 
 export async function fetchSystemStatus(): Promise<SystemStatus> {
   const [healthResponse, readyResponse] = await Promise.all([
-    fetch("/health"),
-    fetch("/ready"),
+    fetch(HEALTH_URL),
+    fetch(READY_URL),
   ]);
 
   const [health, ready] = await Promise.all([

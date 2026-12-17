@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session as DbSession
 from ..core.config import settings
 from .result import EvalResult
 from .model import EvalCase
-from ..generation.generator import generate_answer
+from ..generation import generator
 from ..retrieval import retriever
 from ..retrieval.vector_store import RetrievedChunk
 from .metrics import compute_retrieval_metrics
@@ -71,7 +71,7 @@ def run_baseline(db: DbSession, case: EvalCase) -> EvalResult:
     top_k = settings.rag_top_k
     chunks: list[RetrievedChunk] = retriever.retrieve(
         db,
-        session_id=uuid.UUID(case.id),
+        session_id=case.resolve_session_id(),
         question=case.query,
         top_k=top_k,
     )
@@ -79,7 +79,7 @@ def run_baseline(db: DbSession, case: EvalCase) -> EvalResult:
     # ── 2. Generate answer ────────────────────────────────────────────
     if chunks:
         context = "\n\n".join(chunk.content for chunk in chunks)
-        answer = generate_answer(case.query, context)
+        answer = generator.generate_answer(case.query, context)
     else:
         # Deterministic placeholder when no evidence is found.
         answer = "I couldn't find enough relevant information in the provided documents to answer this question reliably."

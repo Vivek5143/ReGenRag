@@ -10,6 +10,9 @@ handling, and standardized error responses.
 Phase 8.2 adds observability: structured logging, metrics, health/readiness endpoints.
 """
 
+from contextlib import asynccontextmanager
+
+import anyio
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +34,7 @@ from app.core.exceptions import (
     ReGenRAGError,
 )
 from app.core.metrics import get_metrics
+from app.services.cleanup_service import run_periodic_cleanup
 from app.core.middleware import (
     RequestIDMiddleware,
     create_error_response,
@@ -49,9 +53,21 @@ from app.core.middleware import (
 )
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with anyio.create_task_group() as tasks:
+        if settings.session_cleanup_interval_seconds:
+            tasks.start_soon(run_periodic_cleanup, settings.session_cleanup_interval_seconds)
+        try:
+            yield
+        finally:
+            tasks.cancel_scope.cancel()
+
+
 def create_app() -> FastAPI:
     """Application factory used by uvicorn, tests, and ASGI servers."""
     app = FastAPI(
+        lifespan=lifespan,
         title=settings.app_name,
         version="0.3.0",
         description="Self-healing RAG for evidence-grounded document intelligence.",
@@ -100,38 +116,23 @@ def metrics_to_dict(metrics) -> dict:
     """Convert metrics to a JSON-serializable dict."""
     import time
 
-    def histogram_summary(h):
-        values = h.get_values()
-        if not values:
-            return {"count": 0, "sum": 0.0, "avg": 0.0, "min": 0.0, "max": 0.0}
-        return {
-            "count": len(values),
-            "sum": sum(values),
-            "avg": sum(values) / len(values),
-            "min": min(values),
-            "max": max(values),
-        }
-
-    def counter_value(c):
-        return c.get()
-
     return {
         "timestamp": time.time(),
         "http": {
-            "requests_total": counter_value(metrics.http_requests_total),
-            "request_duration_seconds": histogram_summary(metrics.http_request_duration_seconds),
-            "requests_by_status": {str(k): counter_value(v) for k, v in metrics.http_requests_by_status.items()},
+            "requests_total": metrics.http_requests_total.get(),
+            "request_duration_seconds": metrics.http_request_duration_seconds.summary(),
+            "requests_by_status": {str(k): v.get() for k, v in metrics.http_requests_by_status.copy().items()},
         },
         "rag": {
-            "requests_total": counter_value(metrics.rag_requests_total),
-            "request_duration_seconds": histogram_summary(metrics.rag_request_duration_seconds),
-            "retrieval_latency_seconds": histogram_summary(metrics.rag_retrieval_latency_seconds),
-            "grading_latency_seconds": histogram_summary(metrics.rag_grading_latency_seconds),
-            "generation_latency_seconds": histogram_summary(metrics.rag_generation_latency_seconds),
-            "grounding_latency_seconds": histogram_summary(metrics.rag_grounding_latency_seconds),
-            "retry_count_total": counter_value(metrics.rag_retry_count_total),
-            "healing_count_total": counter_value(metrics.rag_healing_count_total),
-            "failure_by_category": {k: counter_value(v) for k, v in metrics.rag_failure_by_category.items()},
+            "requests_total": metrics.rag_requests_total.get(),
+            "request_duration_seconds": metrics.rag_request_duration_seconds.summary(),
+            "retrieval_latency_seconds": metrics.rag_retrieval_latency_seconds.summary(),
+            "grading_latency_seconds": metrics.rag_grading_latency_seconds.summary(),
+            "generation_latency_seconds": metrics.rag_generation_latency_seconds.summary(),
+            "grounding_latency_seconds": metrics.rag_grounding_latency_seconds.summary(),
+            "retry_count_total": metrics.rag_retry_count_total.get(),
+            "healing_count_total": metrics.rag_healing_count_total.get(),
+            "failure_by_category": {k: v.get() for k, v in metrics.rag_failure_by_category.copy().items()},
         },
     }
 
