@@ -1,130 +1,147 @@
-# ReGenRAG — Planned Architecture
+# ReGenRAG — Architecture
 
 ## Overview
 
 ReGenRAG is a self-healing Retrieval-Augmented Generation (RAG) system for
-reliable, evidence-grounded document intelligence. Users open a temporary
-**session**, upload PDFs, ask questions, and receive answers grounded in the
-retrieved evidence. When retrieval or generation quality is poor, the system
-heals itself by rewriting the query and retrying — and it **refuses to answer**
-when sufficient evidence cannot be found.
+evidence-grounded document intelligence. Users open a temporary **session**,
+upload PDFs, ask questions, and receive answers grounded in retrieved evidence
+with page-wise citations. When retrieval or grounding quality is weak, the
+system rewrites the query, re-retrieves, and retries within a bounded limit —
+and **refuses to answer** when sufficient evidence cannot be found.
 
-Uploaded documents are **session-scoped and ephemeral**. When a session ends
-or expires, its PDFs, chunks, and embeddings are removed.
+Uploaded documents are **session-scoped and ephemeral**. Closing or expiring a
+session removes its PDFs, extracted chunks, and embeddings.
 
-## Core data model
-
-```text
-Session
-   -> Documents
-        -> Chunks
-             -> Embeddings
-```
-
-Everything related to uploaded documents belongs to a session, which makes
-cleanup at session end a natural cascade (delete session -> delete its
-documents/chunks/embeddings).
-
-## High-level architecture
+## Core Data Model
 
 ```text
-+---------------------+     +-------------------------+
-|  React + Vite UI     |---->|  FastAPI (REST)         |
-|  Upload / Chat /     |     |  /health /sessions ...  |
-|  Trace / Evidence    |     +------------+------------+
-+---------------------+                  |
-                                         v
-                              +--------------------------+
-                              |  Application services     |
-                              |  session_service          |
-                              +------------+-------------+
-                                           |
-        +----------------------+-----------+------------+--------------------+
-        v                      v                        v                    v
-+---------------+     +----------------+       +---------------+     +----------------+
-|  Ingestion    |     |  Retrieval     |       |  Generation   |     |  Evaluation    |
-|  load/chunk/  |     |  vector store  |       |  LLM provider |     |  metrics /     |
-|  embed        |     |  retriever     |       |  grounded     |     |  evaluator     |
-+---------------+     +----------------+       |  answer       |     +----------------+
-                          |                    +---------------+            ^
-                          v                                                  |
-                 +-----------------+                                        |
-                 |  PostgreSQL +    |                                        |
-                 |  pgvector        |----------------------------------------+
-                 |  (sessions,      |
-                 |   chunks,        |
-                 |   embeddings)    |
-                 +-----------------+
-                          ^
-                          |
-              +-----------+-----------+
-              |  LangGraph workflow  |
-              |  rewrite -> retrieve |
-              |  -> grade ->         |
-              |  generate ->         |
-              |  critique (retry)    |
-              +----------------------+
+Session (ACTIVE | EXPIRED | CLOSED)
+   └── Documents (UPLOADED | PROCESSING | PROCESSED | FAILED | DELETED)
+          └── DocumentChunks (content, page_number, metadata JSONB, embedding Vector(384))
 ```
 
-## The self-healing loop (planned)
+Foreign keys use `ON DELETE CASCADE`, so deleting a session's documents
+cascades cleanly to all chunks and embeddings.
 
-The core differentiator of ReGenRAG is the self-healing LangGraph loop:
-
-1. **Rewrite query** — rephrase a weak query before retrieval.
-2. **Retrieve** — fetch top-k evidence chunks for the session (vector search).
-3. **Grade retrieval** — is the retrieved evidence sufficient for an answer?
-4. **Generate** — produce an answer grounded strictly in the evidence.
-5. **Critique answer** — is the answer faithful to the evidence?
-6. **Retry** — if retrieval or grounding is poor, rewrite and retry up to
-   `MAX_RETRIES`.
-7. **Refuse** — if evidence is still insufficient, decline to answer rather
-   than hallucinate.
-
-The workflow state contract lives in `backend/app/graph/state.py`.
-
-## Layer responsibilities
-
-| Layer              | Path                            | Responsibility                          |
-| ------------------ | ------------------------------- | --------------------------------------- |
-| API                | `app/api/routes/`               | HTTP endpoints, request/response models |
-| Core / config      | `app/core/`                     | Environment-driven settings             |
-| Database           | `app/db/`                       | SQLAlchemy models + engine foundation   |
-| Services           | `app/services/`                 | Business logic (session lifecycle)      |
-| Ingestion          | `app/ingestion/`                | PDF load, chunk, embed (future)         |
-| Retrieval          | `app/retrieval/`                | Vector store + retriever (future)       |
-| Generation         | `app/generation/`               | LLM-grounded answers (future)           |
-| Graph              | `app/graph/`                    | LangGraph state + nodes + workflow      |
-| Evaluation         | `app/evaluation/`               | Retrieval/answer metrics (future)       |
-| Frontend           | `frontend/src/`                 | React UI (upload, chat, trace, sources) |
-
-## Frontend flow
+## System Architecture
 
 ```text
-Document Upload  ->  Document List  ->  Chat Interface
-                                          |
-                                          v
-                                  Self-Healing Trace
-                                          |
-                                          v
-                                   Sources / Evidence
++-----------------------+       REST / JSON       +--------------------------------------+
+|  React 18 + Vite UI   | ----------------------> |  FastAPI (backend/app/main.py)       |
+|  Upload / Chat /      |                         |  RequestIDMiddleware + CORS          |
+|  Sources / Analysis   |                         |  Global domain exception handlers    |
++-----------------------+                         |  /health  /ready  /metrics  /api/v1  |
+                                                  +------------------+-------------------+
+                                                                     |
+                                                                     v
+                                                  +--------------------------------------+
+                                                  |  Services (app/services/)            |
+                                                  |  session / document / ingestion /    |
+                                                  |  cleanup / storage / rag_service     |
+                                                  +----+------+------+------+------------+
+                                                       |      |      |      |
+                   +-----------------------------------+      |      |      +----------------------+
+                   v                                          v      v                             v
+         +-------------------+                   +------------------+ +------------------+ +------------------+
+         |  Ingestion        |                   |  Retrieval       | |  Generation      | |  Evaluation      |
+         |  loader / cleaner |                   |  vector_store    | |  llm.py adapters | |  grounding       |
+         |  chunker /        |                   |  retriever       | |  prompt.py       | |  correctness     |
+         |  embedder         |                   |  context_builder | |  generator.py    | |  metrics / CLI   |
+         +-------------------+                   |  graders /       | +------------------+ +------------------+
+                   |                             |  classifier /    |
+                   +--------------------+--------+  query_rewriter  |
+                                        |        +------------------+
+                                        v
+                              +-------------------+
+                              |  PostgreSQL 16 +  |
+                              |  pgvector (384-d) |
+                              +-------------------+
 ```
 
-## Persistence & cleanup
+Note: Self-healing orchestration is implemented directly in
+`backend/app/services/rag_service.py` (no LangChain or LangGraph dependency).
 
-- PostgreSQL with pgvector stores sessions, chunks, and embeddings.
-- Uploaded files live under `data/uploads/`; processed artifacts under
-  `data/processed/`.
-- Closing a session removes its PDFs, documents, chunks and embeddings.
-  The FastAPI lifespan task performs the same cleanup for expired sessions
-  every `SESSION_CLEANUP_INTERVAL_SECONDS` (default 60). Session metadata
-  retains the closed or expired status.
+## Backend Layers
 
-## Tech stack
+| Layer | Path | Responsibility |
+| --- | --- | --- |
+| Entry point | `app/main.py` | App factory, lifespan cleanup task, middleware, global handlers, `/metrics` |
+| API | `app/api/routes/`, `app/api/schemas.py` | Thin HTTP routes and Pydantic request/response contracts |
+| Core | `app/core/` | Config (`pydantic-settings`), exceptions, structured logging, in-memory metrics, middleware, shared JSON/score parsing |
+| Database | `app/db/`, `alembic/` | SQLAlchemy engine/session, enums, ORM models, migration `0001` |
+| Services | `app/services/` | Session/document lifecycle, ingestion orchestration, cleanup, safe file storage, self-healing RAG loop |
+| Ingestion | `app/ingestion/` | PDF extraction (`pypdf`), cleaning, chunking, local embeddings (`sentence-transformers`) |
+| Retrieval | `app/retrieval/` | pgvector cosine search, query embedding, context builder, similarity & LLM relevance grading, failure classifier, query rewriter |
+| Generation | `app/generation/` | Provider-agnostic `LLMClient` protocol + `httpx` adapters (`openai`, `ollama`, `anthropic`, `gemini`), prompt builder, generator |
+| Evaluation | `app/evaluation/` | Grounding critic (used in runtime + offline eval), correctness critic, IR metrics, baseline vs ReGenRAG runners, comparator, CLI |
 
-- **Backend:** Python 3.11+, FastAPI, Pydantic / pydantic-settings, SQLAlchemy,
-  Alembic
-- **AI/RAG:** LangChain, LangGraph, Sentence Transformers / HuggingFace
-  embeddings, configurable LLM provider (env-driven), PostgreSQL + pgvector
-- **Frontend:** React, TypeScript, Vite
-- **Testing:** Pytest
-- **Infrastructure:** Docker, Docker Compose
+## Error Handling & Observability
+
+- **Global exception handlers** in `app/core/middleware.py` convert domain
+  exceptions (`SessionNotFoundError`, `SessionNotActiveError`,
+  `DocumentNotFoundError`, `DocumentValidationError`, `DocumentProcessingError`,
+  `NoProcessedDocumentError`, `RetrievalError`, `LLMConfigError`, `LLMError`,
+  `ReGenRAGError`) and validation/HTTP errors into:
+  ```json
+  {
+    "error": {
+      "type": "SessionNotFoundError",
+      "message": "...",
+      "detail": "...",
+      "request_id": "uuid",
+      "timestamp": 1700000000.0
+    }
+  }
+  ```
+- **Request tracing & logging:** `RequestIDMiddleware` sets/echoes
+  `X-Request-ID`, times requests, records HTTP metrics, and logs structured
+  `key=value` fields via `_StructuredFormatter` (`request_id`, `method`, `path`,
+  `status_code`, `duration_ms`, `user_agent`, `client_ip`).
+- **Health endpoints:**
+  - `GET /health` — process liveness (`LivenessResponse`: `status`, `service`; no DB call).
+  - `GET /ready` — readiness (`HealthResponse`: `status`, `service`, `database`; returns `503` when DB is unreachable).
+  - `GET /metrics` — JSON snapshot of in-memory HTTP and RAG latency/count/retry/healing/failure metrics.
+
+## LLM Provider Architecture
+
+`backend/app/generation/llm.py` isolates all provider protocols behind
+`LLMClient.complete(prompt, *, max_tokens=512) -> str` using `httpx`:
+
+- `OpenAICompatibleClient` — `openai` and `ollama` (`/chat/completions`)
+- `AnthropicClient` — `anthropic` (`/v1/messages`)
+- `GeminiClient` — `gemini` (`generateContent`, API key in `x-goog-api-key` header, 1 transient retry for `503` without `retry-after`, `RemoteProtocolError`, or `ReadTimeout`)
+
+Provider, model, API key, base URL, token cap, and timeout are configured via
+environment variables in `app/core/config.py`.
+
+## Frontend Architecture
+
+- Single-workspace React 18 + TypeScript + Vite app (`frontend/src/`).
+- `hooks/useWorkspace.ts` manages session lifecycle (`sessionStorage`), polling
+  for processing documents, uploads, queries, expiry renewal, and session clearing.
+- `services/api.ts` centralizes all `fetch` calls and error envelope parsing.
+- `pages/QueryPage.tsx` renders the empty/welcome hero and conversation thread.
+- `components/` provides `DocumentsPanel`, `QueryForm`, `AnswerPanel`,
+  `SourcesPanel`, `RetrievalAnalysis`, and `SystemStatus`.
+- Styled with plain CSS (`src/styles.css`) and local `@fontsource-variable/dm-sans`.
+
+## Persistence & Cleanup
+
+- PostgreSQL 16 + `pgvector` stores sessions, documents, chunks, and 384-dim embeddings.
+- Uploaded PDFs live under `data/uploads/<session_id>/<document_id>.pdf`.
+- Deleting a file via `storage.delete_uploaded_file()` also prunes the session
+  directory once empty.
+- Closing a session immediately cleans its documents and files. The FastAPI
+  lifespan task sweeps expired sessions every `SESSION_CLEANUP_INTERVAL_SECONDS`
+  (default `60`; set `0` to disable).
+
+## Known Architectural Notes
+
+- `app/evaluation/grounding.py` is imported at runtime by `rag_service.py` as the
+  grounding critic alongside offline evaluation modules.
+- `app/generation/llm.py` is shared by generation, relevance grading, query
+  rewriting, grounding, and correctness evaluation.
+- `0001_initial_schema.py` has no HNSW/IVFFlat vector index (appropriate for
+  small session-scoped corpora; evaluate adding one in a new migration if corpus
+  sizes grow substantially).
+- See [RAG Pipeline](rag_pipeline.md) for the exact step-by-step query flow.

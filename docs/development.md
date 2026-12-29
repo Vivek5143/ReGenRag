@@ -1,71 +1,164 @@
 # ReGenRAG — Development Guide
 
-## Development principles
+## Principles
 
-- **Clean architecture where practical** — separate API, services, and the
-  future RAG layers; each package has a single responsibility.
-- **Separation of concerns** — routers only handle HTTP; business logic lives
-  in `services/`; RAG concerns are isolated per package.
-- **Type hints everywhere** — both Python and TypeScript.
-- **Small, focused modules** — no god-files.
-- **No unnecessary abstractions** — introduce an interface only when there are
-  real, distinct implementations behind it.
-- **No duplicated configuration** — one settings source of truth
-  (`app/core/config.py`) driven by environment variables.
-- **No secrets in source code** — credentials only via environment / `.env`,
-  which is git-ignored. `.env.example` documents the keys with empty values.
-- **Meaningful names** — names describe intent, not implementation.
-- **Minimal but useful comments** — comments explain *why*, not *what*.
-- **No placeholder code pretending to be functional** — Phase 0 stubs raise
-  `NotImplementedError` and carry explicit TODO docstrings; they never return
-  fake data.
-- **No unnecessary dependencies** — keep `requirements.txt` and `package.json`
-  lean; add packages only when a phase needs them.
+- **Clean boundaries, minimal bloat** — keep routers thin, business logic in
+  `services/`, and RAG stages modular.
+- **Type hints everywhere** — Python and TypeScript (`strict: true`).
+- **One settings source of truth** — `app/core/config.py`, loaded from
+  environment variables / `backend/.env`.
+- **No secrets in source control or logs** — never commit `.env`, never log API
+  keys, DB passwords, document contents, or raw LLM responses.
+- **Reuse existing helpers** — `app/core/json_utils.py`,
+  `app/retrieval/context_builder.py`, `app/services/storage.py`.
+- **Preserve migrations** — add a new Alembic revision instead of editing
+  `0001_initial_schema.py`.
 
-## Environment configuration
+## Prerequisites
 
-Copy `backend/.env.example` to `backend/.env` and fill in values. The settings
-class in `app/core/config.py` reads it on startup. Never commit a real `.env`.
+- Python 3.11+ (3.10 also works locally)
+- Node.js 18+ (tested with Node 24)
+- PostgreSQL 16+ with the `pgvector` extension
+- Docker + Docker Compose (optional)
 
-## Local setup
+## Environment Setup
 
-See the root [README](../README.md#local-setup) for full instructions.
+Copy the templates (never commit real `.env` files):
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env   # optional; dev defaults to http://127.0.0.1:8000
+```
+
+Set `DATABASE_URL` (and `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` for live
+queries). `BACKEND_CORS_ORIGINS` defaults to `http://localhost:5173` and
+`http://127.0.0.1:5173`; override as a comma-separated list or JSON array in
+production.
+
+## Running Backend Locally
+
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate   |   macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+
+alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+```
+
+Verify endpoints:
+
+- `http://127.0.0.1:8000/health` — liveness (`{"status":"ok","service":"ReGenRAG"}`)
+- `http://127.0.0.1:8000/ready` — readiness + DB connectivity (`503` if DB is down)
+- `http://127.0.0.1:8000/metrics` — JSON HTTP & RAG metrics
+- `http://127.0.0.1:8000/docs` — interactive OpenAPI docs
+
+## Running Frontend Locally
+
+```bash
+cd frontend
+npm install
+npm run dev       # http://localhost:5173
+```
+
+Type-check and build for production:
+
+```bash
+cd frontend
+npm run build     # runs tsc -b && vite build -> dist/
+npm run preview
+```
+
+## Docker Compose
+
+```bash
+docker compose up --build
+# backend  -> http://127.0.0.1:8000 (runs alembic upgrade head on start)
+# frontend -> http://localhost:5173 (runs Vite dev server)
+# postgres -> localhost:5432 (pgvector/pgvector:pg16, user/pass/db: regenrag)
+```
+
+> Note: `frontend/Dockerfile` runs the Vite dev server for local development.
+> Serve the built `dist/` bundle behind a static server/reverse proxy for
+> production deployments.
+
+## Database & Migrations
+
+Run Alembic commands from `backend/`:
+
+```bash
+alembic current
+alembic upgrade head
+alembic revision -m "describe change"
+```
+
+The `document_chunks.embedding` column is `Vector(384)`, matching
+`sentence-transformers/all-MiniLM-L6-v2`. The embedder verifies the loaded
+model's actual output dimension against `EMBEDDING_DIMENSION` and refuses to
+start on mismatch. Changing the dimension requires a new Alembic migration.
 
 ## Testing
 
-- Unit tests run with **no** LLM keys, **no** embedding model downloads,
-  **no** database server, and **no** network access.
-- Run backend tests:
+```bash
+cd backend
+python -m pytest
+```
 
-  ```bash
-  cd backend
-  python -m pytest
-  ```
+- Tests use an isolated PostgreSQL database (`TEST_DATABASE_URL` or
+  `<DATABASE_NAME>_test` derived from `DATABASE_URL`, auto-created if missing).
+- `tests/conftest.py` installs a fake 384-dim embedding model and resets tables
+  between tests, so **no** LLM keys, embedding downloads, or network access are
+  required.
+- Targeted suites:
+  - `python -m pytest tests/unit`
+  - `python -m pytest tests/integration`
+  - `python -m pytest tests/evaluation`
 
-- Tests live in `backend/tests/unit/` (isolated) and
-  `backend/tests/integration/` (may require a running database).
+## Running Offline Evaluation (Phase 7)
 
-## Roadmap / future phases
+Upload your evaluation PDF to a session first and copy its UUID:
 
-| Phase | Scope |
-| ----- | ----- |
-| **Phase 0** | Project foundation: app shell, config, DB foundation, health endpoint, placeholder modules, minimal UI, Docker. **No RAG pipeline.** ✅ |
-| **Phase 1** | Database & temporary session infrastructure: PostgreSQL engine, ORM models (sessions/documents/chunks), Alembic migrations, pgvector schema, upload API, idempotent cleanup, minimal UI. **No RAG pipeline.** ✅ |
-| **Phase 2** | Ingestion: PDF loading (pypdf), text cleaning, chunking, local embeddings (sentence-transformers), pgvector storage. ✅ |
-| **Phase 3 (current)** | Retrieval + generation: vector search, grounded answer generation, refusal on insufficient evidence. |
-| Phase 4 | Self-healing loop: LangGraph workflow, query rewriting, retrieval grading, answer criticism, retries. |
-| Phase 5 | Evaluation: retrieval/answer metrics, offline evaluation harness. |
-| Phase 6 | Frontend: chat UI, self-healing trace, sources/evidence view. |
+```bash
+# From repo root
+python -m backend.app.evaluation.main \
+  --dataset data/evaluation/cases.json \
+  --session-id SESSION_UUID \
+  --out results/
 
-### Notes for contributors
+# Or from backend/
+cd backend
+python -m app.evaluation.main \
+  --dataset ../data/evaluation/cases.json \
+  --session-id SESSION_UUID \
+  --out ../results/
+```
 
-- Do not start implementing a future phase until the current phase is verified
-  (see the root README's *Current project status*).
-- Migrations live in `backend/alembic/` and are driven by the application's own
-  settings and metadata (`alembic/env.py`). Run `alembic upgrade head` from the
-  `backend/` directory.
-- The `document_chunks.embedding` column (pgvector) is `Vector(384)`, matching
-  the default embedding model `sentence-transformers/all-MiniLM-L6-v2` (384-dim).
-  The embedder verifies the model's real output dimension against
-  `EMBEDDING_DIMENSION` at load time and refuses to run on a mismatch. Changing
-  either requires a new migration.
+Outputs are written to `results/evaluation_report.json` and
+`results/evaluation_report.csv`.
+
+## Debugging Tips
+
+- Every HTTP response includes `X-Request-ID`, echoed in stdout logs alongside
+  `method`, `path`, `status_code`, and `duration_ms`.
+- Check `GET /metrics` for per-stage RAG latencies (`retrieval`, `grading`,
+  `generation`, `grounding`), `retry_count_total`, `healing_count_total`, and
+  `failure_by_category`.
+- Failed PDF ingestions keep the document record in `FAILED` status so it can be
+  inspected via `GET /api/v1/sessions/{session_id}/documents`.
+
+## Roadmap Status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| Phase 0 | Foundation & app shell | Complete |
+| Phase 1 | PostgreSQL, sessions, documents, Alembic, cleanup | Complete |
+| Phase 2 | PDF ingestion, chunking, local embeddings, pgvector storage | Complete |
+| Phase 3 | Retrieval & baseline RAG | Complete |
+| Phase 4 | Retrieval grading, failure classification, query rewriting | Complete |
+| Phase 5 | Grounding & correctness evaluation | Complete |
+| Phase 6 | Self-healing retry loop | Complete |
+| Phase 7 | Offline evaluation harness & comparator | Complete |
+| Phase 8 | Unified UI, observability & production hardening | **In progress** |
+
+See [AGENTS.md](../AGENTS.md) for coding-agent workflow rules.

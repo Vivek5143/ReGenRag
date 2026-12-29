@@ -31,66 +31,57 @@ answer. ReGenRAG addresses this by:
 5. **Refusing to answer** when sufficient evidence cannot be found — instead of
    guessing.
 
-## Planned architecture
+## Architecture
 
 ```text
-React + Vite UI
-   |  (REST)
+React + Vite UI (frontend/)
+   |  (REST / JSON)
    v
-FastAPI          ->  services (session lifecycle)
-   |                    |
-   |                    +-- Ingestion  (load -> chunk -> embed)   [future]
-   |                    +-- Retrieval  (vector store, retriever)  [future]
-   |                    +-- Generation (grounded LLM answers)     [future]
-   |                    +-- Evaluation (retrieval/answer metrics) [future]
-   +-- PostgreSQL + pgvector (sessions, chunks, embeddings)
-   +-- LangGraph self-healing workflow (rewrite -> retrieve -> grade
-       -> generate -> critique, with retries)                     [future]
+FastAPI (backend/app/main.py)
+   +-- Middleware: X-Request-ID, timing, structured logging, CORS
+   +-- Global domain exception handlers (standardized JSON error envelope)
+   +-- Observability: /health (liveness), /ready (DB readiness), /metrics (JSON)
+   +-- /api/v1/{sessions, documents, query}
+          |
+          +-- Ingestion:  loader -> cleaner -> chunker -> local embeddings -> pgvector
+          +-- Self-healing RAG loop (services/rag_service.py):
+          |     retrieve -> similarity + LLM relevance grading
+          |       -> sufficient? generate (original question) -> grounding critic
+          |       -> insufficient? rewrite query -> re-retrieve -> retry (bounded)
+          +-- Evaluation: offline Baseline vs ReGenRAG harness (HR@K, MRR, nDCG)
+          +-- PostgreSQL 16 + pgvector (sessions, documents, 384-dim chunks)
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the full architecture.
+See:
+- [Architecture](docs/architecture.md)
+- [RAG Pipeline](docs/rag_pipeline.md)
+- [Project Structure](docs/project_structure.md)
+- [Development Guide](docs/development.md)
+- [AI Agent Guide](AGENTS.md)
+- [Skills & MCP Integrations](docs/skills.md)
 
 ## Technology stack
 
 | Area            | Technology                                             |
 | --------------- | ------------------------------------------------------ |
-| Backend         | Python 3.11+, FastAPI, Pydantic / pydantic-settings, SQLAlchemy, Alembic |
-| AI / RAG        | LangChain, LangGraph, Sentence Transformers / HuggingFace embeddings, configurable LLM provider, PostgreSQL + pgvector |
-| Frontend        | React, TypeScript, Vite                                |
-| Testing         | Pytest                                                 |
+| Backend         | Python 3.11+, FastAPI, Pydantic / pydantic-settings, SQLAlchemy, Alembic, httpx |
+| AI / RAG        | Sentence Transformers (`all-MiniLM-L6-v2`), configurable LLM provider (`openai`, `ollama`, `anthropic`, `gemini`), PostgreSQL + pgvector |
+| Frontend        | React 18, TypeScript 5.6, Vite 5.4, `lucide-react`, plain CSS |
+| Testing         | Pytest, ReportLab (PDF fixtures)                       |
 | Infrastructure  | Docker, Docker Compose                                 |
 
 ## Repository structure
 
+See [docs/project_structure.md](docs/project_structure.md) for the complete annotated tree.
+
 ```text
-regenrag/
-├── backend/            # FastAPI application
-│   ├── app/
-│   │   ├── main.py         # app factory + router wiring
-│   │   ├── api/routes/     # HTTP endpoints (health)
-│   │   ├── core/           # environment-driven settings
-│   │   ├── db/             # SQLAlchemy engine + Session model
-│   │   ├── ingestion/      # load/chunk/embed
-│   │   ├── retrieval/      # vector store/retriever
-│   │   ├── generation/     # grounded answers
-│   │   ├── graph/          # [placeholder] LangGraph state/nodes/workflow
-│   │   ├── evaluation/     # metrics/evaluator
-│   │   └── services/       # session lifecycle service
-│   ├── tests/              # pytest suite (unit + integration)
-│   ├── alembic/            # migration tooling (adopted later)
-│   ├── requirements.txt
-│   └── .env.example
-├── frontend/           # React + TypeScript + Vite
-│   └── src/                # App shell + health/status placeholder
-├── data/
-│   ├── uploads/            # session-scoped uploaded PDFs (git-ignored)
-│   ├── processed/          # extracted artifacts (git-ignored)
-│   └── evaluation/         # evaluation results (git-ignored)
-├── docs/
-│   ├── architecture.md
-│   └── development.md
+ReGenRAG/
+├── AGENTS.md           # Single source of truth for AI coding agents
+├── backend/            # FastAPI app, Alembic migrations, RAG modules, pytest suite
+├── frontend/           # React + TypeScript + Vite workspace UI
+├── data/               # uploads/ (git-ignored), processed/, evaluation/cases.json
+├── docs/               # architecture, rag_pipeline, project_structure, development, skills
 ├── docker-compose.yml
-├── .gitignore
 └── README.md
 ```
 
@@ -98,15 +89,15 @@ regenrag/
 
 | Phase | Scope |
 | ----- | ----- |
-| **Phase 0** | **Foundation** — app shell, config, DB foundation, health endpoint, placeholder modules, minimal UI, Docker. ✅ |
-| **Phase 1** | **Database & session infrastructure** — PostgreSQL, ORM models (sessions/documents/chunks), Alembic migrations, pgvector schema, upload API, cleanup lifecycle, minimal UI. ✅ |
+| **Phase 0** | **Foundation** — app shell, config, DB foundation, health endpoint, Docker. ✅ |
+| **Phase 1** | **Database & session infrastructure** — PostgreSQL, ORM models, Alembic migrations, pgvector schema, upload API, cleanup lifecycle. ✅ |
 | **Phase 2** | **Ingestion: PDF loading, chunking, embeddings, pgvector storage** ✅ |
 | **Phase 3** | **Retrieval + generation: vector search, grounded answers, refusal** ✅ |
 | **Phase 4** | **Retrieval grading: similarity + LLM relevance, failure classification, query rewriting** ✅ |
 | **Phase 5** | **Answer generation + grounding critic: LLM-based faithfulness evaluation** ✅ |
 | **Phase 6** | **Self-healing / retry loop: bounded recovery from retrieval & grounding failures** ✅ |
 | **Phase 7** | **Evaluation: retrieval/answer metrics, offline evaluation harness** ✅ |
-| Phase 8 | Full frontend: upload/list, chat, self-healing trace, sources/evidence |
+| **Phase 8** | **UI, observability & production hardening** — unified workspace, request ID/timing/metrics, standardized errors, hardening (in progress) |
 
 ## Local setup
 
@@ -134,14 +125,15 @@ uvicorn app.main:app --reload --port 8000
 # -> http://127.0.0.1:8000/ready  => {"status":"ok","service":"ReGenRAG","database":"connected"}
 ```
 
-API endpoints (Phase 1):
+API endpoints (`/api/v1`):
 
 ```text
 POST   /api/v1/sessions                        create a session
 GET    /api/v1/sessions/{id}                    session metadata
 DELETE /api/v1/sessions/{id}                   close a session + cleanup
-POST   /api/v1/sessions/{id}/documents         upload a PDF
+POST   /api/v1/sessions/{id}/documents         upload and ingest a PDF
 GET    /api/v1/sessions/{id}/documents         list session documents
+POST   /api/v1/sessions/{id}/query             ask a question (self-healing RAG)
 ```
 
 Run tests (require PostgreSQL; no LLM keys, no embedding downloads, no network):
@@ -478,21 +470,14 @@ During manual verification, a bug was discovered and fixed in Phase 6:
 
 ### Tests
 
-Latest verified results:
+Historical results from Phase 6/7 verification:
 
 ```text
 Phase 6 RAG Service Tests: 23/23 passed
 Query Rewriter Tests:       6/6 passed
 Retriever Tests:            9/9 passed
-Full Test Suite:          283 passed, 4 failed
+Full Test Suite (Phase 7): 283 passed, 4 failed (subsequently addressed in 95948e2)
 ```
-
-**The 4 full-suite failures are pre-existing baseline failures** and were unchanged by Phase 6 or 7:
-
-- `test_returns_llm_response_unchanged`
-- `test_chunks_and_embeddings_persisted`
-- `test_existing_providers_still_selected`
-- `test_gemini_non_2xx_surfaces_sanitized_google_error`
 
 ### Real End-to-End Manual Verification
 
@@ -531,22 +516,6 @@ Arati Dhuri Billing and Purchase Executive professional summary experience skill
 ```
 
 The API successfully generated the final answer after retrieval recovery, demonstrating that Phase 6 was not only unit-tested but also manually verified through the real PDF → retrieval → grading → rewrite → re-retrieval → generation pipeline.
-
----
-
-## Development roadmap
-
-| Phase | Scope |
-| ----- | ----- |
-| **Phase 0** | **Foundation** — app shell, config, DB foundation, health endpoint, placeholder modules, minimal UI, Docker. ✅ |
-| **Phase 1** | **Database & session infrastructure** — PostgreSQL, ORM models (sessions/documents/chunks), Alembic migrations, pgvector schema, upload API, cleanup lifecycle, minimal UI. ✅ |
-| **Phase 2** | **Ingestion: PDF loading, chunking, embeddings, pgvector storage** ✅ |
-| **Phase 3** | **Retrieval + generation: vector search, grounded answers, refusal** ✅ |
-| **Phase 4** | **Retrieval grading: similarity + LLM relevance, failure classification, query rewriting** ✅ |
-| **Phase 5** | **Answer generation + grounding critic: LLM-based faithfulness evaluation** ✅ |
-| **Phase 6** | **Self-healing / retry loop: bounded recovery from retrieval & grounding failures** ✅ |
-| **Phase 7** | **Evaluation: retrieval/answer metrics, offline evaluation harness** ✅ |
-| Phase 8 | Full frontend: upload/list, chat, self-healing trace, sources/evidence |
 
 ---
 
