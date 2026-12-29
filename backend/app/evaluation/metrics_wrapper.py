@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import List, Dict
 
 from .result import EvalResult, EvalRunResult
-from .metrics import compute_retrieval_metrics
 
 
 def per_case_metrics(results: List[EvalResult]) -> List[Dict[str, float]]:

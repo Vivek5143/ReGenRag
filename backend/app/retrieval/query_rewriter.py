@@ -8,13 +8,10 @@ query string for a later step.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from app.core.config import settings
 from app.core.exceptions import LLMError
 from app.core.logging import get_logger
 from app.generation import llm
-from app.retrieval.relevance_prompt import build_relevance_prompt
 from app.retrieval.vector_store import RetrievedChunk
 from app.retrieval.query_rewriter_prompt import build_query_rewrite_prompt
 

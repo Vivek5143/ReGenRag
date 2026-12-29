@@ -30,12 +30,12 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
-from .result import EvalResult, EvalRunResult
+from .result import EvalRunResult
 
 
 @dataclass(frozen=True)

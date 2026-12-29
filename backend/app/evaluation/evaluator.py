@@ -25,8 +25,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ..core.logging import get_logger
-from .correctness import CorrectnessResult, grade_correctness
-from .grounding import GroundingResult, grade_grounding
+from .correctness import grade_correctness
+from .grounding import grade_grounding
 from .metrics import compute_retrieval_metrics
 from .model import EvalCase
 from .result import EvalResult, EvalRunResult
