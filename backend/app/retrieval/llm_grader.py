@@ -13,12 +13,12 @@ rewriting, re-retrieval, and retries are later steps.
 
 from __future__ import annotations
 
-import json
 import uuid
 from dataclasses import dataclass, field
 
 from app.core.config import settings
 from app.core.exceptions import LLMError
+from app.core.json_utils import extract_json_object as _extract_json_object
 from app.core.logging import get_logger
 from app.generation import llm
 from app.retrieval.relevance_prompt import build_relevance_prompt
@@ -58,23 +58,6 @@ class LlmRetrievalGrading:
     failed_count: int = 0
     has_relevant_evidence: bool = False
     reason: str = ""
-
-
-def _extract_json_object(text: str) -> dict | None:
-    """Return the balanced JSON object in ``text``, or None.
-
-    Accepts responses wrapped in prose or markdown code fences by slicing from
-    the first ``{`` to the last ``}``.
-    """
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        parsed = json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
 
 
 def _coerce_bool(value: object) -> bool | None:

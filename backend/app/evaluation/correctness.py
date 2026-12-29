@@ -7,11 +7,14 @@ score (0.0–1.0) plus a one-sentence explanation.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from app.core.config import settings
 from app.core.exceptions import LLMError
+from app.core.json_utils import (
+    extract_json_object as _extract_json_object,
+    parse_unit_score,
+)
 from app.core.logging import get_logger
 from app.generation import llm
 from app.evaluation.prompts import build_correctness_prompt
@@ -28,44 +31,21 @@ class CorrectnessResult:
     parse_failed: bool = False
 
 
-def _extract_json_object(text: str) -> dict | None:
-    """Return the balanced JSON object in ``text``, or None."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        parsed = json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
 def _parse_score(value: object) -> float | None:
-    """Coerce a parsed JSON value to a float in [0, 1], or None."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return max(0.0, min(1.0, float(value)))
-    if isinstance(value, str):
-        try:
-            f = float(value.strip())
-            return max(0.0, min(1.0, f))
-        except ValueError:
-            return None
-    return None
+    """Coerce a parsed JSON value to a finite float clamped to [0, 1], or None."""
+    return parse_unit_score(value, clamp=True)
 
 
 def _parse_correctness(raw: str) -> CorrectnessResult:
     """Parse one LLM response into a CorrectnessResult, never raising."""
     parsed = _extract_json_object(raw)
     if parsed is None:
-        logger.warning("correctness output unparseable output=%r", raw[:200])
+        logger.warning("correctness output unparseable chars=%d", len(raw or ""))
         return CorrectnessResult(score=0.0, parse_failed=True)
 
     score = _parse_score(parsed.get("score"))
     if score is None:
-        logger.warning("correctness output missing valid 'score' output=%r", raw[:200])
+        logger.warning("correctness output missing valid 'score'")
         return CorrectnessResult(score=0.0, parse_failed=True)
 
     reason = parsed.get("reason")

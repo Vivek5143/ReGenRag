@@ -3,7 +3,7 @@ import { LoaderCircle, Upload } from "lucide-react";
 import AnswerPanel from "../components/AnswerPanel";
 import QueryForm from "../components/QueryForm";
 import type { QueryResponse } from "../types/query";
-import type { Workspace } from "../useWorkspace";
+import type { Workspace } from "../hooks/useWorkspace";
 
 interface Exchange {
   question: string;

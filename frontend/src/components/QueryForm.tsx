@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ArrowUp, FileText, Lightbulb, ListChecks, LoaderCircle, Paperclip } from "lucide-react";
-import type { Workspace } from "../useWorkspace";
+import type { Workspace } from "../hooks/useWorkspace";
 
 const prompts = [
   { icon: FileText, label: "Summarize", text: "Summarize my documents in a few paragraphs." },

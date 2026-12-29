@@ -8,11 +8,14 @@ not fabricated from outside knowledge. Returns a normalized score
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from app.core.config import settings
 from app.core.exceptions import LLMError
+from app.core.json_utils import (
+    extract_json_object as _extract_json_object,
+    parse_unit_score as _parse_score,
+)
 from app.core.logging import get_logger
 from app.generation import llm
 from app.evaluation.prompts import build_grounding_prompt
@@ -27,30 +30,6 @@ class GroundingResult:
     score: float
     reason: str | None = None
     parse_failed: bool = False
-
-
-def _extract_json_object(text: str) -> dict | None:
-    """Return the balanced JSON object in ``text``, or None."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        parsed = json.loads(text[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _parse_score(value: object) -> float | None:
-    """Coerce a parsed JSON value to a float in [0, 1], or None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        score = float(value)
-    except (ValueError, OverflowError):
-        return None
-    return score if 0.0 <= score <= 1.0 else None
 
 
 def _parse_grounding(raw: str) -> GroundingResult:

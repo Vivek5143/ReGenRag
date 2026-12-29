@@ -1,5 +1,5 @@
 import { CheckCircle2, Clock3, CloudUpload, FileText, LoaderCircle, PanelLeftClose, Trash2, X } from "lucide-react";
-import type { Workspace } from "../useWorkspace";
+import type { Workspace } from "../hooks/useWorkspace";
 import type { DocumentStatus } from "../types/session";
 
 const labels: Record<DocumentStatus, string> = {

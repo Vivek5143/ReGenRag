@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError, closeSession, createSession, getSession, listDocuments, querySession, uploadDocument,
-} from "./services/api";
-import type { SessionInfo, UploadedDocument } from "./types/session";
+} from "../services/api";
+import type { SessionInfo, UploadedDocument } from "../types/session";
 
 const storageKey = "regenrag.session";
 

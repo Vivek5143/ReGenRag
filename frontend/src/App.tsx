@@ -6,7 +6,7 @@ import {
 import SystemStatus from "./components/SystemStatus";
 import DocumentsPanel from "./components/DocumentsPanel";
 import QueryPage from "./pages/QueryPage";
-import { useWorkspace } from "./useWorkspace";
+import { useWorkspace } from "./hooks/useWorkspace";
 import "./styles.css";
 
 export default function App() {
