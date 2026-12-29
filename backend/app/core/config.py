@@ -98,9 +98,12 @@ class Settings(BaseSettings):
     grounding_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
 
     # --- CORS settings -------------------------------------------------------
-    # Backend CORS origins. Set to ["*"] for development, specific origins for production.
-    # Format: ["http://localhost:3000", "https://example.com"]
-    backend_cors_origins: list[str] = ["*"]
+    # Explicit origins avoid invalid wildcard + allow_credentials combinations.
+    # Override via BACKEND_CORS_ORIGINS (comma-separated or JSON array).
+    backend_cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
 
     @model_validator(mode="after")
     def _validate_cors_origins(self) -> "Settings":

@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.schemas import HealthResponse
+from app.api.schemas import HealthResponse, LivenessResponse
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.database import get_engine
@@ -33,19 +33,13 @@ def _database_connected() -> bool:
         return False
 
 
-@router.get("/health", response_model=HealthResponse)
-def health():
+@router.get("/health", response_model=LivenessResponse)
+def health() -> LivenessResponse:
     """Liveness endpoint. Does NOT check database or external services.
 
     Returns 200 if the process is alive.
     """
-    return JSONResponse(
-        status_code=200,
-        content={
-            "status": "ok",
-            "service": settings.app_name,
-        },
-    )
+    return LivenessResponse(status="ok", service=settings.app_name)
 
 
 @router.get("/ready", response_model=HealthResponse)

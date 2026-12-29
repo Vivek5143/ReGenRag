@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session as DbSession
 
 from app.api.schemas import (
@@ -14,15 +14,6 @@ from app.api.schemas import (
     QueryResponse,
     QueryRetrievalGrading,
     QuerySource,
-)
-from app.core.exceptions import (
-    LLMConfigError,
-    LLMError,
-    NoProcessedDocumentError,
-    ReGenRAGError,
-    RetrievalError,
-    SessionNotFoundError,
-    SessionNotActiveError,
 )
 from app.db.database import get_db
 from app.services import rag_service
@@ -46,36 +37,7 @@ def query_session(
     payload: QueryRequest,
     db: DbSession = Depends(get_db),
 ):
-    try:
-        result = rag_service.answer_question(db, session_id, payload.question)
-    except SessionNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except SessionNotActiveError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
-    except NoProcessedDocumentError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except LLMConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-        ) from exc
-    except LLMError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
-        ) from exc
-    except RetrievalError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
-        ) from exc
-    except ReGenRAGError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
-        ) from exc
+    result = rag_service.answer_question(db, session_id, payload.question)
 
     grading = result.retrieval_grading
     relevance = result.llm_relevance

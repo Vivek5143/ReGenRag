@@ -2,11 +2,10 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session as DbSession
 
 from app.api.schemas import SessionCreateResponse, SessionResponse
-from app.core.exceptions import SessionNotFoundError
 from app.db.database import get_db
 from app.services import cleanup_service, session_service
 
@@ -34,12 +33,7 @@ def create_session(db: DbSession = Depends(get_db)):
     summary="Get session metadata",
 )
 def get_session(session_id: uuid.UUID, db: DbSession = Depends(get_db)):
-    try:
-        session = session_service.get_session(db, session_id)
-    except SessionNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+    session = session_service.get_session(db, session_id)
     return SessionResponse(
         session_id=session.id,
         status=session.status,
@@ -55,11 +49,6 @@ def get_session(session_id: uuid.UUID, db: DbSession = Depends(get_db)):
     summary="Close a session and remove its documents",
 )
 def close_session(session_id: uuid.UUID, db: DbSession = Depends(get_db)):
-    try:
-        session_service.close_session(db, session_id)
-    except SessionNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
+    session_service.close_session(db, session_id)
     # Close marks the session CLOSED; cleanup removes its contents and files.
     cleanup_service.cleanup_session(db, session_id)

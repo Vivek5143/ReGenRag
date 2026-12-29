@@ -14,6 +14,7 @@ from app.core.exceptions import (
     ReGenRAGError,
     SessionNotFoundError,
     SessionNotActiveError,
+    DocumentNotFoundError,
     DocumentValidationError,
     DocumentProcessingError,
     NoProcessedDocumentError,
@@ -22,7 +23,7 @@ from app.core.exceptions import (
     LLMError,
 )
 from app.core.logging import get_logger
-from app.core.metrics import get_metrics, timer
+from app.core.metrics import get_metrics
 
 logger = get_logger(__name__)
 
@@ -59,7 +60,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
             extra={
                 "request_id": request_id,
                 "method": request.method,
-                "url": str(request.url),
+                "path": request.url.path,
                 "status_code": response.status_code,
                 "duration_ms": round(duration_ms, 2),
                 "user_agent": request.headers.get("user-agent"),
@@ -108,6 +109,16 @@ async def session_not_active_handler(request: Request, exc: SessionNotActiveErro
         request,
         status_code=409,
         error_type="SessionNotActiveError",
+        message=str(exc),
+        detail=str(exc),
+    )
+
+
+async def document_not_found_handler(request: Request, exc: DocumentNotFoundError) -> JSONResponse:
+    return create_error_response(
+        request,
+        status_code=404,
+        error_type="DocumentNotFoundError",
         message=str(exc),
         detail=str(exc),
     )

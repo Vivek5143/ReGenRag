@@ -2,18 +2,13 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm import selectinload
 
 from app.api.schemas import DocumentResponse
-from app.core.exceptions import (
-    DocumentProcessingError,
-    DocumentValidationError,
-    SessionNotActiveError,
-    SessionNotFoundError,
-)
+from app.core.exceptions import SessionNotFoundError
 from app.db import models
 from app.db.database import get_db
 from app.db.models.document_chunk import DocumentChunk
@@ -33,27 +28,8 @@ def upload_document(
     file: UploadFile = File(...),
     db: DbSession = Depends(get_db),
 ):
-    try:
-        document = document_service.upload_document(db, session_id, file)
-        document = ingestion_service.ingest_document(db, document)
-    except SessionNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
-        ) from exc
-    except SessionNotActiveError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
-        ) from exc
-    except DocumentValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from exc
-    except DocumentProcessingError as exc:
-        # The document record is kept (status FAILED) so the client can
-        # query it; the upload itself failed to produce a usable document.
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
-        ) from exc
+    document = document_service.upload_document(db, session_id, file)
+    document = ingestion_service.ingest_document(db, document)
     return _to_response(document, chunk_count=_count_chunks(db, document.id))
 
 
@@ -63,13 +39,10 @@ def upload_document(
     summary="List documents in a session",
 )
 def list_documents(session_id: uuid.UUID, db: DbSession = Depends(get_db)):
-    # Ensure the session exists (404 otherwise).
+    # Ensure the session exists (404 via global handler otherwise).
     session = db.get(models.Session, session_id)
     if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Session {session_id} not found",
-        )
+        raise SessionNotFoundError(f"Session {session_id} not found")
     documents = db.scalars(
         select(models.Document)
         .where(models.Document.session_id == session_id)

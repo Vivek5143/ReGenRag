@@ -20,10 +20,18 @@ def resolve_upload_path(relative_path: str, upload_dir: Path | str) -> Path:
 
 
 def delete_uploaded_file(relative_path: str, upload_dir: Path | str) -> bool:
-    """Delete an uploaded file if it exists. Idempotent: returns deleted or not."""
-    path = resolve_upload_path(relative_path, upload_dir)
+    """Delete an uploaded file if it exists and prune its empty session dir."""
+    root = Path(upload_dir).resolve()
+    path = resolve_upload_path(relative_path, root)
     try:
         path.unlink()
+        deleted = True
     except FileNotFoundError:
-        return False
-    return True
+        deleted = False
+    parent = path.parent
+    if parent != root and parent.is_relative_to(root):
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+    return deleted

@@ -6,7 +6,7 @@ Response models are built explicitly from ORM objects so internal fields
 
 import uuid
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Optional
 
 from pydantic import BaseModel, field_validator
 
@@ -15,8 +15,15 @@ from app.retrieval.failure_classifier import RetrievalFailureCategory
 from app.services.rag_service import HealingAction
 
 
+class LivenessResponse(BaseModel):
+    """Process liveness payload (does not check external dependencies)."""
+
+    status: str
+    service: str
+
+
 class HealthResponse(BaseModel):
-    """Liveness + database connectivity payload."""
+    """Readiness + database connectivity payload."""
 
     status: str
     service: str
@@ -155,14 +162,6 @@ class ErrorDetail(BaseModel):
 class APIErrorResponse(BaseModel):
     """Standardized error response envelope for all API errors."""
     error: ErrorDetail
-
-
-class APIMetadataResponse(BaseModel):
-    """API metadata/versioning information."""
-    name: str
-    version: str
-    description: Optional[str] = None
-    environment: str
 
 
 class QueryResponse(BaseModel):

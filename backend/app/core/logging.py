@@ -5,11 +5,31 @@ contents, API keys, or database passwords.
 """
 
 import logging
-from typing import Any
-
-from fastapi import Request
 
 _FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+_EXTRA_FIELDS = (
+    "request_id",
+    "method",
+    "path",
+    "status_code",
+    "duration_ms",
+    "user_agent",
+    "client_ip",
+    "exception_type",
+)
+
+
+class _StructuredFormatter(logging.Formatter):
+    """Formats log records and appends selected extra fields as key=value."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        extras = [
+            f"{key}={getattr(record, key)}"
+            for key in _EXTRA_FIELDS
+            if getattr(record, key, None) is not None
+        ]
+        return f"{base} {' '.join(extras)}" if extras else base
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -17,15 +37,8 @@ def get_logger(name: str) -> logging.Logger:
     logger = logging.getLogger(name)
     if not logger.handlers:
         handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter(_FORMAT))
+        handler.setFormatter(_StructuredFormatter(_FORMAT))
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
         logger.propagate = False
     return logger
-
-
-def get_request_id_from_state(request: Request | None) -> str | None:
-    """Safely extract request ID from request state."""
-    if request and hasattr(request.state, 'request_id'):
-        return request.state.request_id
-    return None

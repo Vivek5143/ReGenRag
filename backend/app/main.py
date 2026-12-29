@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.exceptions import (
     SessionNotFoundError,
     SessionNotActiveError,
+    DocumentNotFoundError,
     DocumentValidationError,
     DocumentProcessingError,
     NoProcessedDocumentError,
@@ -37,7 +38,7 @@ from app.core.metrics import get_metrics
 from app.services.cleanup_service import run_periodic_cleanup
 from app.core.middleware import (
     RequestIDMiddleware,
-    create_error_response,
+    document_not_found_handler,
     document_validation_handler,
     document_processing_handler,
     general_exception_handler,
@@ -88,6 +89,7 @@ def create_app() -> FastAPI:
     # Add exception handlers for standardized error responses
     app.add_exception_handler(SessionNotFoundError, session_not_found_handler)
     app.add_exception_handler(SessionNotActiveError, session_not_active_handler)
+    app.add_exception_handler(DocumentNotFoundError, document_not_found_handler)
     app.add_exception_handler(DocumentValidationError, document_validation_handler)
     app.add_exception_handler(DocumentProcessingError, document_processing_handler)
     app.add_exception_handler(NoProcessedDocumentError, no_processed_document_handler)
