@@ -71,7 +71,7 @@ def grade_grounding(
     if not evidence or not evidence.strip():
         return GroundingResult(score=0.0, reason="no evidence provided")
 
-    llm_client = client if client is not None else llm.get_llm_client()
+    llm_client = client if client is not None else llm.get_llm_client("verification")
 
     prompt_text = build_grounding_prompt(question, evidence, answer)
     try:

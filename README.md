@@ -65,7 +65,7 @@ See:
 | Area            | Technology                                             |
 | --------------- | ------------------------------------------------------ |
 | Backend         | Python 3.11+, FastAPI, Pydantic / pydantic-settings, SQLAlchemy, Alembic, httpx |
-| AI / RAG        | Sentence Transformers (`all-MiniLM-L6-v2`), configurable LLM provider (`openai`, `ollama`, `anthropic`, `gemini`), PostgreSQL + pgvector |
+| AI / RAG        | Sentence Transformers (`all-MiniLM-L6-v2`), Groq, optional Gemini fallback, OpenAI, Ollama, Anthropic, RAGAS, PostgreSQL + pgvector |
 | Frontend        | React 18, TypeScript 5.6, Vite 5.4, `lucide-react`, plain CSS |
 | Testing         | Pytest, ReportLab (PDF fixtures)                       |
 | Infrastructure  | Docker, Docker Compose                                 |
@@ -108,7 +108,150 @@ ReGenRAG/
 - PostgreSQL (16+) with the pgvector extension installed
 - (Optional) Docker + Docker Compose for the full stack
 
-### Backend
+### Groq, Gemini and RAGAS
+
+Use Python 3.11+ and the existing PostgreSQL database with pgvector. The backend
+uses the pinned HTTPX client for both providers. RAGAS keeps the local
+sentence-transformer embeddings. No provider SDK or new database migration is needed.
+
+From the repository root in PowerShell, prepare the backend. Skip environment
+creation if you already have a working virtual environment.
+
+```powershell
+Set-Location backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Keep your database and embedding settings. In `backend/.env`, replace the
+provider block with these values and fill in `GROQ_API_KEY` privately. Clear a
+previous `LLM_BASE_URL` so the new provider uses its own endpoint.
+
+```dotenv
+LLM_PROVIDER=groq
+GROQ_API_KEY=
+GROQ_RELEVANCE_MODEL=openai/gpt-oss-20b
+GROQ_REWRITING_MODEL=openai/gpt-oss-20b
+GROQ_GENERATION_MODEL=openai/gpt-oss-120b
+GROQ_VERIFICATION_MODEL=openai/gpt-oss-20b
+GROQ_RAGAS_MODEL=openai/gpt-oss-120b
+
+LLM_FALLBACK_PROVIDER=
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_READ_TIMEOUT_SECONDS=90
+
+LLM_MAX_CONCURRENCY=1
+LLM_REQUEST_DELAY_SECONDS=5
+LLM_MAX_RETRIES=5
+LLM_RETRY_BASE_DELAY_SECONDS=5
+LLM_RETRY_MAX_DELAY_SECONDS=60
+LLM_MAX_TOKENS=1024
+
+LLM_MODEL=
+LLM_API_KEY=
+LLM_BASE_URL=
+RAGAS_ENABLED=true
+RAGAS_MAX_TOKENS=1024
+RAGAS_TIMEOUT_SECONDS=300
+RAGAS_MAX_RETRIES=1
+RAGAS_ANSWER_RELEVANCY_STRICTNESS=1
+RAGAS_INTER_QUESTION_DELAY_SECONDS=0
+```
+
+**GPT-OSS on Groq.** [20B](https://console.groq.com/docs/model/openai/gpt-oss-20b)
+grades relevance, rewrites queries and verifies answers.
+[120B](https://console.groq.com/docs/model/openai/gpt-oss-120b) generates answers
+and evaluates RAGAS metrics. The four structured stages use
+[JSON Object Mode](https://console.groq.com/docs/structured-outputs) with the
+existing application and RAGAS validators. Answer generation returns plain text.
+
+Both models use [low reasoning effort](https://console.groq.com/docs/reasoning)
+and `include_reasoning=false`. Only the final message content is consumed.
+The `max_completion_tokens` budget covers reasoning and visible output, with
+a ceiling of 65,536 tokens and a 131,072-token total context window. If a
+completion is truncated, increase `LLM_MAX_TOKENS` for the RAG pipeline or
+`RAGAS_MAX_TOKENS` for metric calls. The client rejects truncated results.
+
+From `backend`, run the catalog check, then migrate and start the API. The
+check uses authenticated model metadata requests only, sends no document or
+prompt, and exits nonzero for missing models or credentials. A listing does
+not guarantee quota or project permissions. Restart after changing settings.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.generation.check_models
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell window at the repository root, run `Set-Location frontend`,
+`npm.cmd ci` and `npm.cmd run dev`. Open <http://localhost:5173>.
+
+**Provider selection.** To opt in to failover, set `LLM_FALLBACK_PROVIDER=gemini`
+and supply `GEMINI_API_KEY` and a [Gemini model](https://ai.google.dev/gemini-api/docs/models).
+This allows the same prompt and document excerpts to be sent to Google after
+transient Groq errors or an explicit unavailable-model error. Authentication and
+malformed output failures surface directly. For Gemini alone, set
+`LLM_PROVIDER=gemini` and clear `LLM_FALLBACK_PROVIDER`. Existing Gemini
+installations can still use `LLM_MODEL` and `LLM_API_KEY` when the Gemini-specific
+values are absent. OpenAI, Anthropic and Ollama retain their existing settings.
+
+**Rate limits.** Each provider shares one queue across chat, all stages and
+RAGAS in a backend process. Use a single worker for one shared quota. Each
+attempt takes a concurrency slot and starts at least five seconds after the
+previous start by default. HTTP 429, transient service failures and network
+errors use exponential backoff with jitter. A longer `Retry-After` extends the
+provider cooldown past the local delay cap. The default ceiling is six requests
+per completion, including one reserved for Gemini when enabled. Retries may
+incur charges. `MAX_RAG_RETRIES` controls retrieval recovery separately.
+`RAGAS_TIMEOUT_SECONDS` applies per metric and includes queue time.
+When an HTTP 429 cooldown exceeds that budget, evaluation keeps the provider
+on cooldown. The configured fallback can use the remaining attempts within
+the same retry limit. Without a fallback, resume the question after the quota
+resets. Normal chat retries are unchanged.
+The previous `RAGAS_MIN_REQUEST_INTERVAL_SECONDS`, `RAGAS_RATE_LIMIT_MAX_RETRIES`,
+`RAGAS_RETRY_BASE_DELAY_SECONDS` and `RAGAS_RETRY_MAX_DELAY_SECONDS` still work
+when the corresponding `LLM_*` values are absent.
+
+**Reusing a dataset after session expiry.** Benchmark questions and scores
+survive cleanup. The uploaded PDF and its index expire with the workspace.
+Upload the same source PDF in the workspace, wait for processing, refresh the
+evaluation dashboard and select that PDF under **Target Document**. The
+dashboard sends its current session ID and document ID together. This selection
+overrides old import references for the run and leaves the saved questions intact.
+Retrieval remains session-scoped. Use a workspace containing just the benchmark
+source if other documents would affect the comparison.
+
+The backend checks each required session and indexed document before starting
+or resuming retrieval. Active evaluation work renews the normal rolling session
+lifetime during provider waits. A shared PostgreSQL advisory lock also protects
+the evaluation from cleanup if the host sleeps through a renewal. The lock
+ends with the evaluation or its database connection. Normal idle expiry resumes
+after the run. Closing a session still removes its contents.
+If a source disappears, the run stops and keeps the results already saved.
+
+**Retry an evaluation.** In the evaluation dashboard, choose **Retry** beside
+one question or **Resume Evaluation** for all outstanding questions. The API
+also accepts an optional list of question IDs from the run’s results.
+
+```http
+POST /api/v1/evaluation/runs/{run_id}/resume
+Content-Type: application/json
+
+{"question_ids":["<question_id>"],"stop_on_rate_limit":true}
+```
+
+Omit `question_ids` to resume all eligible rows. To use a re-uploaded PDF,
+include its `session_id` and `document_id` on the start or resume request.
+Completed questions stay intact.
+A metric retry uses the saved answer and evidence and preserves every numeric
+score, including zero. A missing reference answer is an intentional skip.
+Questions that failed before generating an answer still need an active session
+with the relevant PDFs. Set `stop_on_rate_limit` to `false` on run creation or
+resume to continue with later questions after a 429.
+
+### Backend on macOS and Linux
 
 The backend requires a PostgreSQL database. Set it up once, then configure env.
 
@@ -118,7 +261,9 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate   |  macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
-cp .env.example .env        # then set DATABASE_URL (and optionally TEST_DATABASE_URL)
+test -f .env || cp .env.example .env
+# Configure DATABASE_URL and the provider settings above.
+python -m app.generation.check_models   # Groq or Gemini
 alembic upgrade head        # create the schema (sessions, documents, chunks)
 
 uvicorn app.main:app --reload --port 8000
@@ -163,12 +308,15 @@ starting Vite or building. Production defaults to the frontend origin.
 
 ### Full stack with Docker
 
-```bash
-docker compose up --build
-# backend  -> http://127.0.0.1:8000
-# frontend -> http://localhost:5173
-# postgres -> localhost:5432 (user/pass/db: regenrag)
-```
+See [production setup and verification](docs/production.md) for account creation,
+the isolated HTTPS smoke test, and the optional Caddy profile. Production
+requires a private database password, explicit domain and named accounts.
+Local Python and Vite development still work without sign-in. Run
+`alembic upgrade head` before starting an existing local installation.
+
+The dashboard submits evaluations and retries with `?background=true`, receives
+HTTP 202, then polls the run. Clients that omit this option keep their existing
+synchronous responses. A worker restart preserves committed answers and scores.
 
 ## Current project status
 
@@ -423,11 +571,9 @@ Sufficient Retrieval?
 - `MAX_RAG_RETRIES=2` (configurable via `MAX_RAG_RETRIES` in `.env`)
 - Maximum total attempts = 3 (initial + 2 retries)
 - A relevant chunk identified by the LLM can qualify evidence below the similarity threshold.
-- Each Gemini call gets one shared retry for a read timeout, protocol disconnect,
-  or HTTP 503 without a provider-specified `Retry-After` delay.
-  Set `GEMINI_READ_TIMEOUT_SECONDS` in `backend/.env` to adjust the wait between
-  response reads (default 90 seconds per attempt). A retry can incur another
-  provider charge. It does not consume a RAG retry or repeat retrieval.
+- Provider retries follow the [shared rate limits](#groq-gemini-and-ragas).
+  They do not repeat retrieval or consume a RAG retry. Gemini's read timeout
+  defaults to 90 seconds per attempt (`GEMINI_READ_TIMEOUT_SECONDS`).
 - `NO_RESULTS` is handled as a controlled failure.
 - **No fallback answer generation** is allowed when retrieval remains insufficient.
 - The **original user question** is used for final answer generation.

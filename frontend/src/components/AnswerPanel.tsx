@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { QueryResponse } from "../types/query";
 import type { UploadedDocument } from "../types/session";
@@ -8,6 +8,131 @@ import RetrievalAnalysis from "./RetrievalAnalysis";
 interface Props {
   result: QueryResponse;
   documents: UploadedDocument[];
+}
+
+const INLINE_TOKEN_RE = /(\[Source: Page \d+\]|\*\*[^*]+\*\*)/gi;
+
+function renderInline(
+  text: string,
+  sources: QueryResponse["sources"],
+  onShowPage: (page: number) => void,
+  keyPrefix: string,
+): ReactNode[] {
+  return text.split(INLINE_TOKEN_RE).map((part, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (!part) return null;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={key}>{part.slice(2, -2)}</strong>;
+    }
+    if (/^\[Source: Page \d+\]$/i.test(part)) {
+      const page = Number(part.match(/\d+/)?.[0]);
+      if (!sources.some(source => source.page_number === page)) {
+        return <Fragment key={key}>{part}</Fragment>;
+      }
+      return (
+        <button
+          key={key}
+          className="citation"
+          onClick={() => onShowPage(page)}
+          aria-label={`Show sources for page ${page}`}
+        >
+          Page {page}
+        </button>
+      );
+    }
+    return <Fragment key={key}>{part}</Fragment>;
+  });
+}
+
+function renderAnswerBlocks(
+  text: string,
+  sources: QueryResponse["sources"],
+  onShowPage: (page: number) => void,
+): ReactNode[] {
+  const lines = text.split(/\r?\n/);
+  const nodes: ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (!line) {
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      const headingText = headingMatch[2];
+      nodes.push(
+        <h3 key={`h-${i}`} className="answer-subhead">
+          {renderInline(headingText, sources, onShowPage, `h-${i}`)}
+        </h3>,
+      );
+      i += 1;
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(line)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*•]\s+/, ""));
+        i += 1;
+      }
+      nodes.push(
+        <ul key={`ul-${start}`} className="answer-list">
+          {items.map((item, idx) => (
+            <li key={`ul-${start}-${idx}`}>
+              {renderInline(item, sources, onShowPage, `ul-${start}-${idx}`)}
+            </li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (/^\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ""));
+        i += 1;
+      }
+      nodes.push(
+        <ol key={`ol-${start}`} className="answer-list">
+          {items.map((item, idx) => (
+            <li key={`ol-${start}-${idx}`}>
+              {renderInline(item, sources, onShowPage, `ol-${start}-${idx}`)}
+            </li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    const start = i;
+    while (i < lines.length) {
+      const candidate = lines[i].trim();
+      if (
+        !candidate ||
+        /^#{1,3}\s+/.test(candidate) ||
+        /^[-*•]\s+/.test(candidate) ||
+        /^\d+[.)]\s+/.test(candidate)
+      ) {
+        break;
+      }
+      paraLines.push(candidate);
+      i += 1;
+    }
+    nodes.push(
+      <p key={`p-${start}`} className="answer-para">
+        {renderInline(paraLines.join(" "), sources, onShowPage, `p-${start}`)}
+      </p>,
+    );
+  }
+
+  return nodes;
 }
 
 export default function AnswerPanel({ result, documents }: Props) {
@@ -50,17 +175,9 @@ export default function AnswerPanel({ result, documents }: Props) {
           {copy !== "Copy answer" && <span role="status">{copy}</span>}
         </button>
       </div>
-      <p className={`answer-text ${clamped ? "clamped" : ""}`}>
-        {clamped ? result.answer : result.answer.split(/(\[Source: Page \d+\])/gi).map((part, i) => {
-          if (i % 2 === 0) return part;
-          const page = Number(part.match(/\d+/)?.[0]);
-          if (!result.sources.some(source => source.page_number === page)) return part;
-          return (
-            <button key={i} className="citation" onClick={() => showPage(page)}
-              aria-label={`Show sources for page ${page}`}>Page {page}</button>
-          );
-        })}
-      </p>
+      <div className={`answer-text answer-body ${clamped ? "clamped" : ""}`}>
+        {renderAnswerBlocks(result.answer, result.sources, showPage)}
+      </div>
       {wordCount > 120 && (
         <button className="more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "Show less" : "Show full answer"}

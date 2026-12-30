@@ -8,7 +8,7 @@ A Session is the root of the product data model:
                  -> Embeddings
 
 Sessions are ephemeral: when a session ends or expires, its uploaded PDFs,
-chunks, and embeddings are removed. No authentication or users are modelled yet.
+chunks, and embeddings are removed. An owner is assigned for signed-in users.
 """
 
 import uuid
@@ -35,6 +35,7 @@ class Session(Base):
     """Represents a temporary, session-scoped document session."""
 
     __tablename__ = "sessions"
+    owner_id: Mapped[str | None] = mapped_column(sa.String(64), index=True)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(

@@ -24,6 +24,15 @@ export default function SourcesPanel({ panelRef, sources, documents }: Props) {
             </summary>
             <dl>
               <dt>Similarity score</dt><dd>{source.score?.toFixed(3) ?? "Unavailable"}</dd>
+              {source.section && (
+                <>
+                  <dt>Section</dt>
+                  <dd>
+                    {source.section.replace(/_/g, " ")}
+                    {source.section_heading && ` (${source.section_heading})`}
+                  </dd>
+                </>
+              )}
               <dt>Document ID</dt><dd>{source.document_id}</dd>
               <dt>Chunk ID</dt><dd>{source.chunk_id}</dd>
               <dt>Chunk index</dt><dd>{source.chunk_index}</dd>

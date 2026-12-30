@@ -111,7 +111,7 @@ def test_failure_rolls_back_partial_chunks(db_session, tmp_path, monkeypatch):
 
 def test_document_not_left_in_processing_on_failure(db_session, tmp_path, monkeypatch):
     document = _uploaded_document(
-        db_session, tmp_path, monkeypatch, content=b"garbage"
+        db_session, tmp_path, monkeypatch, content=b"%PDF-1.4 garbage"
     )
 
     with pytest.raises(DocumentProcessingError):

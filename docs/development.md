@@ -72,16 +72,13 @@ npm run preview
 
 ## Docker Compose
 
-```bash
-docker compose up --build
-# backend  -> http://127.0.0.1:8000 (runs alembic upgrade head on start)
-# frontend -> http://localhost:5173 (runs Vite dev server)
-# postgres -> localhost:5432 (pgvector/pgvector:pg16, user/pass/db: regenrag)
-```
+Run `python deploy/smoke.py` from the repository root for an isolated TLS
+check. Follow [production setup](production.md) for the required settings.
+The API and PostgreSQL stay internal. The frontend binds to loopback.
+Production uses a single API process and an optional Caddy HTTPS edge.
 
-> Note: `frontend/Dockerfile` runs the Vite dev server for local development.
-> Serve the built `dist/` bundle behind a static server/reverse proxy for
-> production deployments.
+CI runs on push/PR to `main` via `.github/workflows/ci.yml` (`alembic upgrade
+head` + `pytest` against `pgvector/pgvector:pg16`, plus `frontend` `npm run build`).
 
 ## Database & Migrations
 

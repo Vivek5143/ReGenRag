@@ -34,6 +34,7 @@ from app.evaluation.dataset import create_sample_dataset, load_cases
 from app.evaluation.model import EvalCase
 from app.evaluation.regenrag_runner import run_regenrag
 from app.evaluation.result import EvalRunResult
+from app.generation.llm import configured_models
 from app.services import session_service
 
 
@@ -119,7 +120,8 @@ def _run_evaluation(
             "grounding_threshold": settings.grounding_threshold,
             "embedding_model": settings.embedding_model,
             "llm_provider": settings.llm_provider,
-            "llm_model": settings.llm_model,
+            "llm_model": configured_models()["generation"],
+            "llm_models": configured_models(),
         },
         **(metadata or {}),
     }

@@ -280,8 +280,7 @@ def test_gemini_recovers_from_read_timeout_during_relevance(client, db_session, 
 
     post = Mock(side_effect=[
         httpx.ReadTimeout("slow read"),
-        reply('{"relevant":true}'),
-        reply('{"relevant":false}'),
+        reply('{"judgements":[{"chunk_id":"ignored","relevant":true}],"summary":"ok"}'),
         reply("Quarterly revenue."),
         reply('{"score":1.0}'),
     ])
@@ -294,7 +293,7 @@ def test_gemini_recovers_from_read_timeout_during_relevance(client, db_session, 
     assert response.json()["answer"] == "Quarterly revenue."
     assert response.json()["attempts"] == 1
     assert response.json()["healing_steps"] == []
-    assert post.call_count == 5
+    assert post.call_count == 4
 
 
 def test_query_documents_provider_failure(client):

@@ -1,5 +1,11 @@
 import { ChartNoAxesColumn, ChevronDown } from "lucide-react";
-import type { HealingAction, QueryResponse, RetrievalFailureCategory } from "../types/query";
+import type {
+  HealingAction,
+  QueryIntent,
+  QueryResponse,
+  RetrievalDecision,
+  RetrievalFailureCategory,
+} from "../types/query";
 
 const actions: Record<HealingAction, string> = {
   QUERY_REWRITE: "Query rewrite",
@@ -14,16 +20,55 @@ const failures: Record<NonNullable<RetrievalFailureCategory>, string> = {
   LOW_SIMILARITY: "Low similarity scores",
   LOW_LLM_RELEVANCE: "Low relevance",
   INSUFFICIENT_EVIDENCE: "Insufficient evidence",
-  HIGH_RELEVANCE_LOW_SIMILARITY: "Relevant evidence with low similarity",
+};
+
+const decisions: Record<RetrievalDecision, string> = {
+  SIMILARITY_PASSED: "Similarity passed",
+  LLM_RESCUED: "LLM relevance override (low similarity)",
+  INSUFFICIENT: "Insufficient evidence",
+};
+
+const intentLabels: Record<QueryIntent, string> = {
+  EVALUATION: "Evaluation / suitability",
+  COMPARISON: "Comparison",
+  ANALYTICAL: "Analytical",
+  EXPERIENCE: "Experience classification",
+  PROJECTS: "Projects",
+  FACT_VERIFICATION: "Fact verification",
+  EXPLANATION: "Explanation",
+  EXTRACTION: "Extraction",
+  FOLLOW_UP: "Follow-up",
+  SUMMARIZATION: "Summarization",
+  GENERAL: "General",
 };
 
 export default function RetrievalAnalysis({ response }: { response: QueryResponse }) {
   const {
-    retrieval_grading: grading, llm_relevance: relevance, attempts, healing_steps: steps,
-    grounding_score: score, rewritten_query: rewrite, failure_category: failure, retry_exhausted: exhausted,
+    retrieval_grading: grading,
+    llm_relevance: relevance,
+    attempts,
+    healing_steps: steps,
+    grounding_score: score,
+    rewritten_query: rewrite,
+    failure_category: failure,
+    retry_exhausted: exhausted,
+    query_intent: intent,
+    answer_quality: quality,
   } = response;
-  const sufficient = grading?.sufficient || relevance?.has_relevant_evidence;
+
+  const decision = grading?.decision ?? (
+    grading?.sufficient
+      ? "SIMILARITY_PASSED"
+      : relevance?.has_relevant_evidence && !failure && !exhausted
+        ? "LLM_RESCUED"
+        : "INSUFFICIENT"
+  );
+  const sufficient = decision !== "INSUFFICIENT";
   const accepted = !exhausted && !failure;
+  const coveragePct =
+    grading?.evidence_coverage != null
+      ? `${Math.round(grading.evidence_coverage * 100)}%`
+      : null;
 
   return (
     <details className="disclosure analysis">
@@ -33,15 +78,32 @@ export default function RetrievalAnalysis({ response }: { response: QueryRespons
         <ChevronDown />
       </summary>
       <dl>
-        <dt>Retrieval</dt><dd>{response.sources.length} chunks · {sufficient ? "Sufficient" : "Insufficient"}</dd>
+        {intent && <><dt>Query intent</dt><dd>{intentLabels[intent]}</dd></>}
+        <dt>Retrieval decision</dt>
+        <dd>{decisions[decision]} · {response.sources.length} chunks ({sufficient ? "Sufficient" : "Insufficient"})</dd>
         {grading && <>
-          <dt>Similarity check</dt><dd>{grading.sufficient ? "Passed" : "Below threshold"} · {grading.threshold} threshold</dd>
-          <dt>Chunk relevance</dt><dd>{grading.relevant_count} relevant · {grading.low_relevance_count} low relevance</dd>
-          <dt>Similarity scores</dt><dd>{grading.best_score?.toFixed(2) ?? "—"} best · {grading.average_score?.toFixed(2) ?? "—"} average</dd>
+          <dt>Similarity check</dt>
+          <dd>{grading.sufficient ? "Passed" : "Below threshold"} · {grading.threshold} threshold ({grading.relevant_count} above, {grading.low_relevance_count} below)</dd>
+          <dt>Similarity scores</dt>
+          <dd>{grading.best_score?.toFixed(2) ?? "—"} best · {grading.average_score?.toFixed(2) ?? "—"} average</dd>
         </>}
-        {relevance && <><dt>LLM relevance</dt><dd>{relevance.reason}</dd></>}
+        {relevance && (
+          <>
+            <dt>LLM relevance</dt>
+            <dd>{relevance.reason}{coveragePct ? ` · ${coveragePct} coverage` : ""}</dd>
+          </>
+        )}
         <dt>Generation</dt><dd>{accepted ? "Answer returned" : "Answer withheld"}</dd>
-        <dt>Grounding score</dt><dd>{score?.toFixed(2) ?? "Not evaluated"}</dd>
+        <dt>Grounding score</dt><dd>{score?.toFixed(2) ?? "Not evaluated"} (faithfulness)</dd>
+        {quality && (
+          <>
+            <dt>Answer quality</dt>
+            <dd>
+              {quality.score.toFixed(2)} · {quality.addresses_intent ? "Addresses intent" : "Needs stronger analysis"}
+              {quality.notes.length > 0 && ` — ${quality.notes.join(" ")}`}
+            </dd>
+          </>
+        )}
         <dt>Attempts</dt><dd>{attempts}{response.healed && " · Recovered"}{exhausted && " · Recovery stopped"}</dd>
         {failure && <><dt>Reason</dt><dd>{failures[failure]}</dd></>}
         {rewrite && <><dt>Rewritten query</dt><dd>{rewrite}</dd></>}

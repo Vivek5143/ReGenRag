@@ -74,7 +74,7 @@ def grade_correctness(
     if not expected_answer or not expected_answer.strip():
         return CorrectnessResult(score=0.0, reason="no expected answer provided")
 
-    llm_client = client if client is not None else llm.get_llm_client()
+    llm_client = client if client is not None else llm.get_llm_client("verification")
 
     prompt_text = build_correctness_prompt(question, expected_answer, generated_answer)
     try:
@@ -82,7 +82,7 @@ def grade_correctness(
     except LLMError:
         raise
     except Exception as exc:
-        logger.error("correctness call failed error=%s", exc, exc_info=True)
+        logger.error("correctness call failed error=%s", type(exc).__name__)
         raise LLMError(f"Correctness evaluation failed: {exc}") from exc
 
     return _parse_correctness(raw)

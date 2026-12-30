@@ -6,8 +6,35 @@ export type RetrievalFailureCategory =
   | "LOW_SIMILARITY"
   | "LOW_LLM_RELEVANCE"
   | "INSUFFICIENT_EVIDENCE"
-  | "HIGH_RELEVANCE_LOW_SIMILARITY"
   | null;
+
+// Mirror of backend QueryIntent enum
+export type QueryIntent =
+  | "EVALUATION"
+  | "COMPARISON"
+  | "ANALYTICAL"
+  | "EXPERIENCE"
+  | "PROJECTS"
+  | "FACT_VERIFICATION"
+  | "EXPLANATION"
+  | "EXTRACTION"
+  | "FOLLOW_UP"
+  | "SUMMARIZATION"
+  | "GENERAL";
+
+// Mirror of backend RetrievalDecision enum
+export type RetrievalDecision =
+  | "SIMILARITY_PASSED"
+  | "LLM_RESCUED"
+  | "INSUFFICIENT";
+
+// Deterministic answer-quality / completeness check (separate from grounding)
+export interface AnswerQualityResponse {
+  score: number;
+  addresses_intent: boolean;
+  has_citations: boolean;
+  notes: string[];
+}
 
 // Mirror of backend HealingAction enum
 export type HealingAction =
@@ -29,6 +56,8 @@ export interface QuerySource {
   chunk_index: number;
   page_number: number | null;
   score: number | null;
+  section?: string | null;
+  section_heading?: string | null;
 }
 
 // Retrieval grading information
@@ -40,6 +69,8 @@ export interface QueryRetrievalGrading {
   best_score: number | null;
   average_score: number | null;
   reason: string;
+  decision?: RetrievalDecision | null;
+  evidence_coverage?: number | null;
 }
 
 // LLM relevance judgement for a chunk
@@ -80,6 +111,8 @@ export interface QueryResponse {
   healing_steps: HealingStepResponse[];
   grounding_score: number | null;
   retry_exhausted: boolean;
+  query_intent?: QueryIntent | null;
+  answer_quality?: AnswerQualityResponse | null;
 }
 
 // Error detail from API

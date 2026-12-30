@@ -20,6 +20,9 @@ from app.generation.llm import AnthropicClient, GeminiClient, OpenAICompatibleCl
 def _reset_client_cache(monkeypatch):
     """Isolate the cached client between tests."""
     monkeypatch.setattr(llm, "_client", None)
+    monkeypatch.setattr(llm.settings, "llm_fallback_provider", "")
+    monkeypatch.setattr(llm.settings, "gemini_api_key", "")
+    monkeypatch.setattr(llm.settings, "gemini_model", "")
 
 
 @pytest.fixture()

@@ -35,6 +35,7 @@ def make_engine(database_url: str | None = None) -> Engine:
         pool_size=5,
         max_overflow=10,
         pool_pre_ping=True,
+        hide_parameters=True,
     )
 
 

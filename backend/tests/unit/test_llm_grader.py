@@ -190,14 +190,19 @@ def test_grade_relevance_empty_chunks_makes_no_llm_calls():
 
 
 def test_grade_relevance_aggregates_mixed_verdicts():
-    chunks = [_chunk(), _chunk()]
+    c1, c2 = _chunk(), _chunk()
     fake = FakeLLMClient(
         responses=[
-            '{"relevant": true, "reason": "a"}',
-            '{"relevant": false, "reason": "b"}',
+            (
+                '{"judgements": ['
+                f'{{"chunk_id": "{c1.chunk_id}", "relevant": true, "reason": "a"}}, '
+                f'{{"chunk_id": "{c2.chunk_id}", "relevant": false, "reason": "b"}}'
+                '], "summary": "one relevant"}'
+            )
         ]
     )
-    grading = grade_relevance("question", chunks, client=fake)
+    grading = grade_relevance("question", [c1, c2], client=fake)
+    assert len(fake.calls) == 1
     assert grading.relevant_count == 1
     assert grading.has_relevant_evidence is True
     assert grading.failed_count == 0
@@ -222,14 +227,18 @@ def test_grade_relevance_wraps_unexpected_exception_as_llm_error():
 
 
 def test_grade_relevance_counts_parse_failures():
-    chunks = [_chunk(), _chunk()]
+    c1, c2 = _chunk(), _chunk()
     fake = FakeLLMClient(
         responses=[
-            '{"relevant": true, "reason": "ok"}',
-            "not json",
+            (
+                '{"judgements": ['
+                f'{{"chunk_id": "{c1.chunk_id}", "relevant": true, "reason": "ok"}}'
+                ']}'
+            )
         ]
     )
-    grading = grade_relevance("question", chunks, client=fake)
+    grading = grade_relevance("question", [c1, c2], client=fake)
+    assert len(fake.calls) == 1
     assert grading.relevant_count == 1
     assert grading.failed_count == 1
     assert grading.has_relevant_evidence is True

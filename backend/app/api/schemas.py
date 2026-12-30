@@ -12,7 +12,8 @@ from pydantic import BaseModel, field_validator
 
 from app.db.enums import DocumentStatus, SessionStatus
 from app.retrieval.failure_classifier import RetrievalFailureCategory
-from app.services.rag_service import HealingAction
+from app.retrieval.query_intent import QueryIntent
+from app.services.rag_service import HealingAction, RetrievalDecision
 
 
 class LivenessResponse(BaseModel):
@@ -92,6 +93,8 @@ class QuerySource(BaseModel):
     chunk_index: int
     page_number: int | None
     score: float | None
+    section: str | None = None
+    section_heading: str | None = None
 
 
 class QueryRetrievalGrading(BaseModel):
@@ -110,6 +113,17 @@ class QueryRetrievalGrading(BaseModel):
     best_score: float | None
     average_score: float | None
     reason: str
+    decision: RetrievalDecision | None = None
+    evidence_coverage: float | None = None
+
+
+class AnswerQualityResponse(BaseModel):
+    """Deterministic intent-alignment / completeness check (distinct from grounding)."""
+
+    score: float
+    addresses_intent: bool
+    has_citations: bool
+    notes: list[str] = []
 
 
 class ChunkRelevanceResponse(BaseModel):
@@ -189,3 +203,5 @@ class QueryResponse(BaseModel):
     healing_steps: list[HealingStepResponse] = []
     grounding_score: float | None = None
     retry_exhausted: bool = False
+    query_intent: QueryIntent | None = None
+    answer_quality: AnswerQualityResponse | None = None

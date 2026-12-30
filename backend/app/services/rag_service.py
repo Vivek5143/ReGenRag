@@ -36,11 +36,13 @@ from app.core.metrics import get_metrics, timer
 from app.db.enums import DocumentStatus
 from app.db.models.document import Document
 from app.generation import generator
-from app.evaluation import grounding
+from app.evaluation import answer_quality, grounding
+from app.ingestion.sections import MEANINGFUL_SECTION_VALUES
 from app.retrieval import (
     context_builder,
     failure_classifier,
     llm_grader,
+    query_intent,
     query_rewriter,
     retriever,
     similarity_grader,
@@ -48,6 +50,18 @@ from app.retrieval import (
 from app.services import session_service
 
 logger = get_logger(__name__)
+
+# Safe character budget (~4k tokens) to keep multi-chunk context within
+# provider prompt limits while preserving complete chunks.
+_MAX_CONTEXT_CHARS = 16000
+
+
+class RetrievalDecision(str, Enum):
+    """Explicit final retrieval sufficiency decision."""
+
+    SIMILARITY_PASSED = "SIMILARITY_PASSED"
+    LLM_RESCUED = "LLM_RESCUED"
+    INSUFFICIENT = "INSUFFICIENT"
 
 
 class HealingAction(str, Enum):
@@ -79,6 +93,8 @@ class RagSource:
     chunk_index: int
     page_number: int | None
     score: float | None
+    section: str | None = None
+    section_heading: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +127,10 @@ class RagAnswer:
     healing_steps: list[HealingStep] = field(default_factory=list)
     grounding_score: float | None = None
     retry_exhausted: bool = False
+    query_intent: query_intent.QueryIntent | None = None
+    retrieval_decision: RetrievalDecision | None = None
+    evidence_coverage: float | None = None
+    answer_quality: answer_quality.AnswerQualityResult | None = None
 
 
 _INSUFFICIENT_EVIDENCE_ANSWER = (
@@ -145,6 +165,8 @@ def _build_sources(chunks: list) -> list[RagSource]:
             chunk_index=chunk.chunk_index,
             page_number=chunk.page_number,
             score=chunk.score,
+            section=getattr(chunk, "section", None),
+            section_heading=getattr(chunk, "section_heading", None),
         )
         for chunk in chunks
     ]
@@ -211,6 +233,8 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
     session_service.touch_session(db, session)
 
     original_question = question.strip()
+    intent = query_intent.classify_intent(original_question)
+    target_sections = query_intent.target_sections_for_intent(intent, original_question)
     current_query = original_question
     max_retries = settings.max_rag_retries
     healing_steps: list[HealingStep] = []
@@ -221,8 +245,13 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
     final_rewritten_query: str | None = None
     final_failure_category: failure_classifier.RetrievalFailureCategory | None = None
     final_grounding_score: float | None = None
+    final_retrieval_decision: RetrievalDecision | None = None
+    final_evidence_coverage: float | None = None
+    final_answer_quality: answer_quality.AnswerQualityResult | None = None
     retry_exhausted = False
     attempt_count = 0
+
+    logger.info("query intent classified intent=%s", intent.value)
 
     # Loop: attempt 0 = initial, attempt 1..max_retries = retries
     for attempt in range(max_retries + 1):
@@ -238,9 +267,30 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
         # --- Retrieval ---
         try:
             with timer(metrics.rag_retrieval_latency_seconds):
-                retrieved_chunks = retriever.retrieve(
-                    db, session_id, current_query, top_k=settings.rag_top_k
-                )
+                if target_sections:
+                    retrieved_chunks = retriever.retrieve_with_sections(
+                        db,
+                        session_id,
+                        current_query,
+                        top_k=settings.rag_top_k,
+                        sections=target_sections,
+                        max_combined=settings.rag_max_combined_chunks,
+                    )
+                else:
+                    reference_terms = query_intent.extract_reference_terms(current_query)
+                    if reference_terms:
+                        retrieved_chunks = retriever.retrieve_with_terms(
+                            db,
+                            session_id,
+                            current_query,
+                            top_k=settings.rag_top_k,
+                            terms=reference_terms,
+                            max_combined=settings.rag_max_combined_chunks,
+                        )
+                    else:
+                        retrieved_chunks = retriever.retrieve(
+                            db, session_id, current_query, top_k=settings.rag_top_k
+                        )
         except Exception as exc:
             logger.error(
                 "retrieval failed session_id=%s attempt=%d error=%s",
@@ -250,10 +300,12 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             )
             raise RetrievalError("Document retrieval failed.") from exc
 
-        # --- Retrieval Grading ---
+        # --- Retrieval Grading (batched: 1 LLM call per attempt) ---
         with timer(metrics.rag_grading_latency_seconds):
             retrieval_grading = similarity_grader.grade_retrieval(retrieved_chunks)
-            llm_relevance = llm_grader.grade_relevance(current_query, retrieved_chunks)
+            llm_relevance = llm_grader.grade_relevance(
+                current_query, retrieved_chunks, intent=intent
+            )
         current_sources = _build_sources(retrieved_chunks)
 
         # --- Check Retrieval Sufficiency ---
@@ -287,6 +339,12 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
         # Rewriting against an empty result set cannot help, so skip rewriting
         # and the second retrieval entirely: controlled insufficient-evidence
         # response, no generation.
+        evidence_coverage = (
+            round(llm_relevance.relevant_count / len(retrieved_chunks), 4)
+            if retrieved_chunks
+            else 0.0
+        )
+
         if failure_category is failure_classifier.RetrievalFailureCategory.NO_RESULTS:
             metrics.record_failure(failure_category.value)
             # Persist metadata before breaking so the final response carries
@@ -296,6 +354,8 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             final_retrieval_grading = retrieval_grading
             final_llm_relevance = llm_relevance
             final_sources = current_sources
+            final_retrieval_decision = RetrievalDecision.INSUFFICIENT
+            final_evidence_coverage = 0.0
             healing_steps = _record_healing_step(
                 healing_steps,
                 attempt=attempt_count,
@@ -307,14 +367,31 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             break
 
         # --- 2. Similarity sufficient → generate answer
+        retrieval_decision = RetrievalDecision.INSUFFICIENT
+        rewrite_reason = f"Retrieval insufficient: {retrieval_grading.reason}"
         if retrieval_grading.sufficient:
-            pass  # proceed to answer generation below
+            retrieval_decision = RetrievalDecision.SIMILARITY_PASSED
 
         # --- 3. LLM relevance can rescue similarity-insufficient retrieval
-        # when meaningful relevant evidence is identified. When rescued, leave
-        # the healing/retry branch immediately and proceed to answer generation.
+        # when meaningful relevant evidence is identified. For multi-part /
+        # analytical intents, require multi-chunk coverage when multiple chunks
+        # were retrieved so a single weak hit triggers query rewriting first.
         elif llm_relevance.has_relevant_evidence:
-            failure_category = None  # retrieval rescued; treat as sufficient
+            min_required = (
+                min(2, len(retrieved_chunks))
+                if query_intent.requires_stronger_evidence(intent)
+                else 1
+            )
+            if llm_relevance.relevant_count >= min_required:
+                failure_category = None  # retrieval rescued; treat as sufficient
+                retrieval_decision = RetrievalDecision.LLM_RESCUED
+            else:
+                rewrite_reason = (
+                    f"LLM marked {llm_relevance.relevant_count} of "
+                    f"{len(retrieved_chunks)} chunks relevant; "
+                    f"minimum {min_required} required for {intent.value} "
+                    "after similarity fell below threshold"
+                )
 
         # Record the failure metadata (preserved in final response)
         # Note: final_failure_category is set AFTER rescue check so rescued
@@ -323,6 +400,8 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
         final_retrieval_grading = retrieval_grading
         final_llm_relevance = llm_relevance
         final_sources = current_sources
+        final_retrieval_decision = retrieval_decision
+        final_evidence_coverage = evidence_coverage
 
         # --- 4. Neither similarity nor LLM relevance is sufficient → heal
         if failure_category is not None:
@@ -345,7 +424,7 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
                 attempt=attempt_count,
                 action=HealingAction.QUERY_REWRITE,
                 failure_category=failure_category,
-                details=f"Retrieval insufficient: {retrieval_grading.reason}",
+                details=rewrite_reason,
             )
 
             rewritten_query = query_rewriter.rewrite_query(
@@ -381,12 +460,77 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             continue
 
         # --- Retrieval Sufficient: Generate Answer ---
-        context = context_builder.build_context(retrieved_chunks)
+        relevant_ids = {
+            judgement.chunk_id
+            for judgement in llm_relevance.judgements
+            if judgement.relevant
+        }
+        # Ensure section-targeted chunks remain included in context even when
+        # their dense cosine similarity scores are lower than unrelated chunks.
+        if target_sections:
+            target_set = set(target_sections)
+            targeted_ids = {
+                chunk.chunk_id
+                for chunk in retrieved_chunks
+                if (chunk.section or "") in target_set
+            }
+            if relevant_ids:
+                relevant_ids = relevant_ids | targeted_ids
+            elif targeted_ids:
+                relevant_ids = targeted_ids
+
+        selected_chunks = context_builder.select_chunks(
+            retrieved_chunks,
+            deduplicate=True,
+            sort_by_page=query_intent.prefers_page_order(intent),
+            relevant_chunk_ids=relevant_ids or None,
+            max_chars=_MAX_CONTEXT_CHARS,
+        )
+
+        evidence_incomplete = False
+        if target_sections:
+            expected_count = retriever.vector_store.count_by_sections(
+                db, session_id=session_id, sections=target_sections
+            )
+            included_count = sum(
+                1 for c in selected_chunks if (c.section or "") in set(target_sections)
+            )
+            evidence_incomplete = expected_count > included_count
+
+        has_section_metadata = any(
+            (getattr(chunk, "section", None) or "") in MEANINGFUL_SECTION_VALUES
+            for chunk in selected_chunks
+        )
+        is_experience_or_projects = intent in (
+            query_intent.QueryIntent.EXPERIENCE,
+            query_intent.QueryIntent.PROJECTS,
+        )
+        if has_section_metadata or is_experience_or_projects:
+            context = context_builder.build_context(
+                selected_chunks,
+                include_section_headers=True,
+                group_by_section=is_experience_or_projects,
+            )
+        else:
+            context = context_builder.build_context(selected_chunks)
         try:
             # Always use the original user question for generation,
             # not the potentially rewritten query.
             with timer(metrics.rag_generation_latency_seconds):
-                answer = generator.generate_answer(original_question, context)
+                if (
+                    intent is query_intent.QueryIntent.GENERAL
+                    and not has_section_metadata
+                    and not evidence_incomplete
+                ):
+                    answer = generator.generate_answer(original_question, context)
+                else:
+                    answer = generator.generate_answer(
+                        original_question,
+                        context,
+                        intent=intent,
+                        section_aware=has_section_metadata,
+                        evidence_incomplete=evidence_incomplete,
+                    )
         except Exception as exc:
             logger.error(
                 "generation failed session_id=%s attempt=%d error=%s",
@@ -397,8 +541,12 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             raise
 
         # --- Grounding Evaluation (Phase 5) ---
+        # Always judge grounding against the user's original question, not
+        # the rewritten retrieval query.
         with timer(metrics.rag_grounding_latency_seconds):
-            grounding_result = grounding.grade_grounding(current_query, context, answer)
+            grounding_result = grounding.grade_grounding(
+                original_question, context, answer
+            )
         final_grounding_score = grounding_result.score
 
         if not grounding_result.parse_failed and grounding_result.score >= settings.grounding_threshold:
@@ -407,6 +555,14 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
             final_sources = current_sources
             final_retrieval_grading = retrieval_grading
             final_llm_relevance = llm_relevance
+            final_retrieval_decision = retrieval_decision
+            final_evidence_coverage = evidence_coverage
+            final_answer_quality = answer_quality.evaluate_answer_quality(
+                original_question,
+                answer,
+                intent,
+                evidence_incomplete=evidence_incomplete,
+            )
             break
 
         # --- Grounding Failure: Healing ---
@@ -493,4 +649,8 @@ def _run_query(db: DbSession, session_id: uuid.UUID, question: str) -> RagAnswer
         healing_steps=healing_steps,
         grounding_score=final_grounding_score,
         retry_exhausted=retry_exhausted,
+        query_intent=intent,
+        retrieval_decision=final_retrieval_decision,
+        evidence_coverage=final_evidence_coverage,
+        answer_quality=final_answer_quality,
     )

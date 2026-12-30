@@ -1,7 +1,11 @@
 # Environment / secrets
 .env
 *.env
+.env.*
 !.env.example
+!deploy/compose.env.example
+*.pem
+*.key
 
 # Python
 .venv/

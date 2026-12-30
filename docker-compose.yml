@@ -1,28 +1,35 @@
-# ReGenRAG local development stack
+# ReGenRAG Docker Compose stack
+# See docs/production.md. Public ingress is opt-in through the tls profile.
 
 services:
   backend:
     build:
       context: ./backend
+    restart: unless-stopped
     environment:
       - APP_NAME=ReGenRAG
-      - APP_ENV=development
-      - DATABASE_URL=postgresql+psycopg2://regenrag:regenrag@postgres:5432/regenrag
+      - APP_ENV=production
+      - DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-regenrag}:${POSTGRES_PASSWORD:?Set a URL-safe PostgreSQL password}@postgres:5432/${POSTGRES_DB:-regenrag}
       - UPLOAD_DIR=/data/uploads
       - PROCESSED_DIR=/data/processed
+      - BACKEND_CORS_ORIGINS=https://${PUBLIC_DOMAIN:?Set the public hostname without a scheme}
+      - METRICS_ENABLED=${METRICS_ENABLED:-false}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - RATE_LIMIT_REQUESTS_PER_MINUTE=${RATE_LIMIT_REQUESTS_PER_MINUTE:-60}
     env_file:
-      - ./backend/.env
+      - ${BACKEND_ENV_FILE:-./backend/.env}
     volumes:
-      - ./data/uploads:/data/uploads
-      - ./data/processed:/data/processed
-    ports:
-      - "8000:8000"
-    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+      - ${UPLOAD_MOUNT:-./data/uploads}:/data/uploads
+      - ${PROCESSED_MOUNT:-./data/processed}:/data/processed
+      - models:/data/models
+    security_opt: ["no-new-privileges:true"]
+    command: ["sh", "-c", "python -c 'from app.core.auth import validate_deployment; validate_deployment()' && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --no-server-header --no-access-log --timeout-keep-alive 30"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
       interval: 5s
       timeout: 5s
       retries: 12
+      start_period: 120s
     depends_on:
       postgres:
         condition: service_healthy
@@ -30,27 +37,49 @@ services:
   frontend:
     build:
       context: ./frontend
+    restart: unless-stopped
     ports:
-      - "5173:5173"
+      - "127.0.0.1:${LOCAL_PORT:-5173}:80"
     depends_on:
       backend:
         condition: service_healthy
 
   postgres:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: regenrag
-      POSTGRES_PASSWORD: regenrag
-      POSTGRES_DB: regenrag
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-regenrag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a URL-safe PostgreSQL password}
+      POSTGRES_DB: ${POSTGRES_DB:-regenrag}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U regenrag -d regenrag"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-regenrag} -d ${POSTGRES_DB:-regenrag}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
+  edge:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set the public hostname without a scheme}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  models:
+  uploads:
+  processed:
+  certificates:
+  caddy_config:

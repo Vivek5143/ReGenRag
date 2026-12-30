@@ -1,7 +1,4 @@
 # ReGenRAG backend dependencies.
-# Phase 2: adds PDF text extraction (pypdf) and local embeddings
-# (sentence-transformers; torch is pulled in as a dependency). RAG/runtime
-# dependencies (langchain, langgraph, an LLM client) remain for later phases.
 
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
@@ -17,8 +14,12 @@ pgvector==0.3.6
 pypdf==5.1.0
 # Local on-device embeddings. Installs torch as a transitive dependency.
 sentence-transformers==3.3.1
-# HTTP client for the LLM provider boundary (no SDK dependency).
+# Groq OpenAI-compatible REST, Gemini generateContent and model checks.
 httpx==0.28.1
+
+# Explicit dependency for the RAGAS adapter's Generation and LLMResult types.
+langchain-core==0.3.86
+ragas==0.4.4
 
 # Testing
 pytest==8.3.4

@@ -72,8 +72,7 @@ def ingest_document(db: DbSession, document: Document) -> Document:
         _mark_failed(db, document)
         logger.error(
             "ingestion failed document_id=%s error=%s",
-            document_id, exc,
-            exc_info=True,
+            document_id, type(exc).__name__,
         )
         raise DocumentProcessingError(
             f"Ingestion failed for document {document_id}: {exc}"

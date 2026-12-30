@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.exceptions import LLMError
 from app.core.logging import get_logger
 from app.generation import llm
+from app.generation.rate_limit import is_rate_limit_error
 from app.retrieval.vector_store import RetrievedChunk
 from app.retrieval.query_rewriter_prompt import build_query_rewrite_prompt
 
@@ -30,7 +31,9 @@ def rewrite_query(
 
     Returns:
       - rewritten query string (non-empty) when the LLM produces usable text
-      - None when the LLM output is empty/invalid or when the LLM call fails
+      - None for empty or invalid output and non-quota rewrite failures
+
+    Exhausted provider quotas propagate so evaluations can retry the question.
 
     Notes:
       - This function never re-retrieves.
@@ -40,7 +43,7 @@ def rewrite_query(
     if not original_query or not original_query.strip():
         return None
 
-    llm_client = client if client is not None else llm.get_llm_client()
+    llm_client = client if client is not None else llm.get_llm_client("rewriting")
 
     # Provide the model with a short summary of what was retrieved.
     context_snippet = "\n\n".join(
@@ -56,6 +59,8 @@ def rewrite_query(
     try:
         raw = llm_client.complete(prompt_text, max_tokens=settings.llm_max_tokens)
     except LLMError as exc:
+        if is_rate_limit_error(exc):
+            raise
         # Query rewriting is part of the self-healing pipeline.
         # Treat provider failures as insufficient evidence rather than
         # crashing the request.

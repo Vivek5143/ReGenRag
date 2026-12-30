@@ -11,9 +11,7 @@ import type {
   SystemStatus,
 } from "../types/query";
 
-const API_ORIGIN = (
-  import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? "http://127.0.0.1:8000" : "")
-).replace(/\/+$/, "");
+import { API_ORIGIN, apiFetch } from "./transport";
 const BASE = `${API_ORIGIN}/api/v1`;
 const HEALTH_URL = `${API_ORIGIN}/health`;
 const READY_URL = `${API_ORIGIN}/ready`;
@@ -49,20 +47,20 @@ async function handle<T>(response: Response): Promise<T> {
 
 export async function createSession(): Promise<SessionInfo> {
   return handle(
-    await fetch(`${BASE}/sessions`, { method: "POST" }),
+    await apiFetch(`${BASE}/sessions`, { method: "POST" }),
   );
 }
 
 export async function getSession(sessionId: string): Promise<SessionInfo> {
-  return handle(await fetch(`${BASE}/sessions/${sessionId}`));
+  return handle(await apiFetch(`${BASE}/sessions/${sessionId}`));
 }
 
 export async function closeSession(sessionId: string): Promise<void> {
-  return handle(await fetch(`${BASE}/sessions/${sessionId}`, { method: "DELETE" }));
+  return handle(await apiFetch(`${BASE}/sessions/${sessionId}`, { method: "DELETE" }));
 }
 
 export async function listDocuments(sessionId: string): Promise<UploadedDocument[]> {
-  return handle(await fetch(`${BASE}/sessions/${sessionId}/documents`));
+  return handle(await apiFetch(`${BASE}/sessions/${sessionId}/documents`));
 }
 
 export async function uploadDocument(
@@ -72,7 +70,7 @@ export async function uploadDocument(
   const form = new FormData();
   form.append("file", file);
   return handle(
-    await fetch(`${BASE}/sessions/${sessionId}/documents`, {
+    await apiFetch(`${BASE}/sessions/${sessionId}/documents`, {
       method: "POST",
       body: form,
     }),
@@ -84,7 +82,7 @@ export async function querySession(
   payload: QueryRequest,
 ): Promise<QueryResponse> {
   return handle(
-    await fetch(`${BASE}/sessions/${sessionId}/query`, {
+    await apiFetch(`${BASE}/sessions/${sessionId}/query`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -95,17 +93,17 @@ export async function querySession(
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
-  return handle(await fetch(HEALTH_URL));
+  return handle(await apiFetch(HEALTH_URL));
 }
 
 export async function fetchReady(): Promise<HealthStatus> {
-  return handle(await fetch(READY_URL));
+  return handle(await apiFetch(READY_URL));
 }
 
 export async function fetchSystemStatus(): Promise<SystemStatus> {
   const [healthResponse, readyResponse] = await Promise.all([
-    fetch(HEALTH_URL),
-    fetch(READY_URL),
+    apiFetch(HEALTH_URL),
+    apiFetch(READY_URL),
   ]);
 
   const [health, ready] = await Promise.all([

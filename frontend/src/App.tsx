@@ -1,17 +1,95 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { LogOut } from "lucide-react";
+import { checkAccount, signIn, signOut, type Account } from "./services/transport";
 import {
-  BookOpen, CircleHelp, FileUp, Files, LoaderCircle, MessagesSquare, PanelLeftOpen,
+  BarChart3, BookOpen, CircleHelp, FileUp, Files, LoaderCircle, MessagesSquare, PanelLeftOpen,
   RefreshCw, ShieldCheck, Trash2, X,
 } from "lucide-react";
 import SystemStatus from "./components/SystemStatus";
 import DocumentsPanel from "./components/DocumentsPanel";
 import QueryPage from "./pages/QueryPage";
+import EvaluationDashboard from "./pages/EvaluationDashboard";
 import { useWorkspace } from "./hooks/useWorkspace";
 import "./styles.css";
 
 export default function App() {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    function expired() {
+      if (!active) return;
+      setAccount({ required: true, username: null });
+      setError("Your sign-in expired. Sign in again to continue.");
+    }
+    function refresh() {
+      void checkAccount().then(value => {
+        if (active) setAccount(value);
+      }).catch(() => {
+        if (active) setError("Could not reach the server. Check your connection and reload.");
+      });
+    }
+    refresh();
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("regenrag-auth");
+    if (channel) channel.onmessage = refresh;
+    window.addEventListener("regenrag:unauthorized", expired);
+    return () => {
+      active = false;
+      channel?.close();
+      window.removeEventListener("regenrag:unauthorized", expired);
+    };
+  }, []);
+
+  function changed(value: Account) {
+    try { sessionStorage.removeItem("regenrag.session"); } catch { /* Private browsing */ }
+    setAccount(value);
+    setError("");
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel("regenrag-auth");
+      channel.postMessage("refresh");
+      channel.close();
+    }
+  }
+
+  if (!account || (account.required && !account.username)) {
+    return <main className="login-page">
+      <form className="login-form" onSubmit={async event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        setPending(true);
+        setError("");
+        try {
+          changed(await signIn(String(data.get("username")), String(data.get("password"))));
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Could not sign in.");
+        } finally { setPending(false); }
+      }}>
+        <div className="brand"><img src="/mark.svg" width="35" height="35" alt="" />ReGenRAG</div>
+        {!account ? (error ? <button type="button" onClick={() => location.reload()}>Reload</button>
+          : <p role="status">Connecting…</p>) : <>
+          <h1>Sign in to your workspace</h1>
+          <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
+          <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <button className="primary" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+        </>}
+        {error && <p className="failed" role="alert">{error}</p>}
+      </form>
+    </main>;
+  }
+  return <WorkspaceApp key={account.username} username={account.username} onLogout={async () => {
+    try {
+      await signOut();
+      changed({ required: true, username: null });
+    } catch { window.alert("Could not sign out. Please try again."); }
+  }} />;
+}
+
+function WorkspaceApp({ username, onLogout }: { username: string | null; onLogout: () => Promise<void> }) {
   const workspace = useWorkspace();
   const { busy, session, documents, error, notice, uploading, closing } = workspace;
+  const [view, setView] = useState<"workspace" | "evaluation">("workspace");
   const [collapsed, setCollapsed] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dropError, setDropError] = useState("");
@@ -59,7 +137,18 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><img src="/mark.svg" width="35" height="35" alt="" />ReGenRAG</div>
         <div className="tools">
+          <button
+            className="help-button"
+            onClick={() => setView(view === "workspace" ? "evaluation" : "workspace")}
+            aria-label={view === "workspace" ? "Open Evaluation Dashboard" : "Back to Workspace"}
+          >
+            {view === "workspace" ? <BarChart3 size={18} /> : <MessagesSquare size={18} />}
+            <span>{view === "workspace" ? "Evaluation" : "Workspace"}</span>
+          </button>
+          <span className="divider" />
           <SystemStatus />
+          {username && <button className="help-button" aria-label="Sign out" title={"Sign out of " + username}
+            onClick={() => void onLogout()}><LogOut size={18} /><span>Sign out</span></button>}
           <span className="divider" />
           <button className="help-button" onClick={() => help.current?.showModal()} aria-label="How it works">
             <CircleHelp size={18} /><span>How it works</span>
@@ -72,6 +161,11 @@ export default function App() {
         aria-label="Upload PDF file"
         onChange={event => { addFiles(event.target.files); event.target.value = ""; }}
       />
+      {view === "evaluation" ? (
+        <main className="eval-main">
+          <EvaluationDashboard activeSessionId={session?.session_id ?? null} />
+        </main>
+      ) : (
       <div className="workspace">
         {!collapsed && (
           <aside className="sidebar" aria-label="Documents">
@@ -101,6 +195,7 @@ export default function App() {
           <QueryPage key={session?.session_id ?? "connecting"} workspace={workspace} onUpload={chooseFile} />
         </main>
       </div>
+      )}
 
       {dragging && <div className="drag-overlay"><FileUp size={40} />Drop a PDF to upload</div>}
 

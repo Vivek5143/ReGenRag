@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from app.api.schemas import (
     APIErrorResponse,
+    AnswerQualityResponse,
     ChunkRelevanceResponse,
     HealingStepResponse,
     LlmRetrievalGradingResponse,
@@ -50,6 +51,8 @@ def query_session(
                 chunk_index=source.chunk_index,
                 page_number=source.page_number,
                 score=source.score,
+                section=source.section,
+                section_heading=source.section_heading,
             )
             for source in result.sources
         ],
@@ -62,6 +65,8 @@ def query_session(
                 best_score=grading.best_score,
                 average_score=grading.average_score,
                 reason=grading.reason,
+                decision=result.retrieval_decision,
+                evidence_coverage=result.evidence_coverage,
             )
             if grading is not None
             else None
@@ -100,4 +105,15 @@ def query_session(
         ],
         grounding_score=result.grounding_score,
         retry_exhausted=result.retry_exhausted,
+        query_intent=result.query_intent,
+        answer_quality=(
+            AnswerQualityResponse(
+                score=result.answer_quality.score,
+                addresses_intent=result.answer_quality.addresses_intent,
+                has_citations=result.answer_quality.has_citations,
+                notes=result.answer_quality.notes,
+            )
+            if result.answer_quality is not None
+            else None
+        ),
     )

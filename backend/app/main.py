@@ -10,10 +10,11 @@ handling, and standardized error responses.
 Phase 8.2 adds observability: structured logging, metrics, health/readiness endpoints.
 """
 
+import hmac
 from contextlib import asynccontextmanager
 
 import anyio
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,8 +22,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.api_router import api_router
 from app.api.routes import health
+from app.api.routes.auth import router as auth_router
+from app.core.auth import validate_deployment
 from app.core.config import settings
 from app.core.exceptions import (
+    AccessError,
     SessionNotFoundError,
     SessionNotActiveError,
     DocumentNotFoundError,
@@ -32,12 +36,16 @@ from app.core.exceptions import (
     RetrievalError,
     LLMConfigError,
     LLMError,
+    EvaluationNotFoundError,
+    EvaluationValidationError,
     ReGenRAGError,
 )
 from app.core.metrics import get_metrics
 from app.services.cleanup_service import run_periodic_cleanup
 from app.core.middleware import (
+    access_error_handler,
     RequestIDMiddleware,
+    create_error_response,
     document_not_found_handler,
     document_validation_handler,
     document_processing_handler,
@@ -45,6 +53,8 @@ from app.core.middleware import (
     http_exception_handler,
     llm_config_error_handler,
     llm_error_handler,
+    evaluation_not_found_handler,
+    evaluation_validation_handler,
     no_processed_document_handler,
     regenrag_error_handler,
     retrieval_error_handler,
@@ -67,7 +77,9 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     """Application factory used by uvicorn, tests, and ASGI servers."""
+    validate_deployment()
     app = FastAPI(
+        openapi_url=None if settings.app_env == "production" else "/openapi.json",
         lifespan=lifespan,
         title=settings.app_name,
         version="0.3.0",
@@ -82,11 +94,13 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.backend_cors_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID", "X-ReGenRAG"],
+        expose_headers=["X-Request-ID"],
     )
 
     # Add exception handlers for standardized error responses
+    app.add_exception_handler(AccessError, access_error_handler)
     app.add_exception_handler(SessionNotFoundError, session_not_found_handler)
     app.add_exception_handler(SessionNotActiveError, session_not_active_handler)
     app.add_exception_handler(DocumentNotFoundError, document_not_found_handler)
@@ -96,6 +110,8 @@ def create_app() -> FastAPI:
     app.add_exception_handler(RetrievalError, retrieval_error_handler)
     app.add_exception_handler(LLMConfigError, llm_config_error_handler)
     app.add_exception_handler(LLMError, llm_error_handler)
+    app.add_exception_handler(EvaluationNotFoundError, evaluation_not_found_handler)
+    app.add_exception_handler(EvaluationValidationError, evaluation_validation_handler)
     app.add_exception_handler(ReGenRAGError, regenrag_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
@@ -103,12 +119,32 @@ def create_app() -> FastAPI:
 
     # Metrics endpoint
     @app.get("/metrics")
-    def metrics_endpoint():
-        """Application metrics endpoint (JSON format)."""
+    def metrics_endpoint(request: Request):
+        """Application metrics endpoint (JSON format), optionally token-gated."""
+        if not settings.metrics_enabled:
+            return create_error_response(
+                request,
+                status_code=404,
+                error_type="NotFound",
+                message="Metrics endpoint is disabled",
+                detail="Not Found",
+            )
+        if settings.metrics_token:
+            auth = request.headers.get("Authorization", "")
+            expected = f"Bearer {settings.metrics_token}"
+            if not hmac.compare_digest(auth, expected):
+                return create_error_response(
+                    request,
+                    status_code=401,
+                    error_type="Unauthorized",
+                    message="Valid bearer token required for metrics",
+                    detail="Unauthorized",
+                )
         metrics = get_metrics()
         return JSONResponse(content=metrics_to_dict(metrics))
 
     app.include_router(health.router)
+    app.include_router(auth_router)
     app.include_router(api_router)
 
     return app

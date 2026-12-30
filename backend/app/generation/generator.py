@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.exceptions import LLMError
 from app.core.logging import get_logger
 from app.generation import llm, prompt
+from app.retrieval.query_intent import QueryIntent
 
 logger = get_logger(__name__)
 
@@ -20,14 +21,25 @@ def generate_answer(
     context: str,
     *,
     client: llm.LLMClient | None = None,
+    intent: QueryIntent | None = None,
+    section_aware: bool = False,
+    evidence_incomplete: bool = False,
 ) -> str:
     """Generate a grounded answer for ``question`` given ``context``.
 
     Returns the raw answer text. Any provider failure surfaces as ``LLMError``;
     an explicitly supplied ``client`` (used by tests) bypasses provider config.
+    Optional ``intent``, ``section_aware``, and ``evidence_incomplete`` steer
+    prompt structure without extra LLM calls.
     """
-    prompt_text = prompt.build_baseline_prompt(question, context)
-    llm_client = client if client is not None else llm.get_llm_client()
+    prompt_text = prompt.build_baseline_prompt(
+        question,
+        context,
+        intent=intent,
+        section_aware=section_aware,
+        evidence_incomplete=evidence_incomplete,
+    )
+    llm_client = client if client is not None else llm.get_llm_client("generation")
 
     try:
         answer = llm_client.complete(prompt_text, max_tokens=settings.llm_max_tokens)

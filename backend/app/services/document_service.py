@@ -25,6 +25,7 @@ ALLOWED_CONTENT_TYPES = {
     "application/octet-stream",  # some clients send this for PDFs
 }
 _CHUNK_SIZE = 64 * 1024
+_PDF_MAGIC = b"%PDF-"
 
 
 def validate_upload(filename: str | None, content_type: str | None) -> None:
@@ -53,19 +54,32 @@ def save_upload_file(
     dest = session_dir / f"{document_id}.pdf"
     size = 0
     oversized = False
+    invalid_header = False
+    first_chunk = True
     with dest.open("wb") as out:
         while True:
             chunk = file.file.read(_CHUNK_SIZE)
             if not chunk:
                 break
+            if first_chunk:
+                first_chunk = False
+                if not chunk.startswith(_PDF_MAGIC):
+                    invalid_header = True
+                    break
             size += len(chunk)
             if size > max_bytes:
                 oversized = True
                 break
             out.write(chunk)
     # Unlink only after the write handle is closed (required on Windows).
-    if oversized:
+    if invalid_header or size == 0 or oversized:
         dest.unlink(missing_ok=True)
+        try:
+            session_dir.rmdir()
+        except OSError:
+            pass
+        if invalid_header or size == 0:
+            raise DocumentValidationError("Uploaded file is not a valid PDF.")
         raise DocumentValidationError(
             "File exceeds the maximum allowed size."
         )

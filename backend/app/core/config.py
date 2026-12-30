@@ -5,11 +5,13 @@ credentials are hardcoded here. Values are read from a ``.env`` file at the
 backend root (or the process environment) via pydantic-settings.
 """
 
+import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Paths in this file are resolved relative to the repository root. This module
 # lives at <root>/backend/app/core/config.py, so:
@@ -17,6 +19,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 #   parents[3] = repository root.
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 _PROJECT_ROOT = _BACKEND_DIR.parent
+
+GROQ_GPT_OSS_20B = "openai/gpt-oss-20b"
+GROQ_GPT_OSS_120B = "openai/gpt-oss-120b"
 
 
 class Settings(BaseSettings):
@@ -29,29 +34,58 @@ class Settings(BaseSettings):
         extra="ignore",
         # Ignore empty values so defaults apply when .env leaves a key blank.
         env_ignore_empty=True,
+        hide_input_in_errors=True,
     )
 
     # --- Application -------------------------------------------------------
     app_name: str = "ReGenRAG"
     app_env: str = "development"
+    app_users: str = Field(default="", repr=False)
 
     # --- Database ----------------------------------------------------------
     # PostgreSQL + pgvector URL, e.g.
     # postgresql+psycopg2://user:pass@localhost:5432/regenrag
-    database_url: str = ""
+    database_url: str = Field(default="", repr=False)
     # Optional isolated database used by the test suite. If left empty, tests
     # derive one from DATABASE_URL (e.g. "regenrag" -> "regenrag_test").
-    test_database_url: str = ""
+    test_database_url: str = Field(default="", repr=False)
 
     # --- LLM provider (configurable, never hardcoded credentials) ----------
-    llm_provider: str = ""
+    llm_provider: str = "groq"
+    llm_fallback_provider: str = ""
     llm_model: str = ""
-    llm_api_key: str = ""
-    # Base URL for OpenAI-compatible endpoints (``openai``/``ollama``). Leave
-    # empty to use the provider's default (OpenAI) or localhost (Ollama).
+    llm_api_key: str = Field(default="", repr=False)
+    groq_api_key: str = Field(default="", repr=False)
+    groq_relevance_model: str = GROQ_GPT_OSS_20B
+    groq_rewriting_model: str = GROQ_GPT_OSS_20B
+    groq_generation_model: str = GROQ_GPT_OSS_120B
+    groq_verification_model: str = GROQ_GPT_OSS_20B
+    groq_ragas_model: str = GROQ_GPT_OSS_120B
+    gemini_api_key: str = Field(default="", repr=False)
+    gemini_model: str = ""
+    # One shared queue per provider across chat, evaluation and retries.
+    # Accept old evaluation pacing names when the new names are absent.
+    llm_max_concurrency: int = Field(default=1, ge=1)
+    llm_request_delay_seconds: float = Field(
+        default=5.0, ge=0, allow_inf_nan=False,
+        validation_alias=AliasChoices("llm_request_delay_seconds", "ragas_min_request_interval_seconds"),
+    )
+    llm_max_retries: int = Field(
+        default=5, ge=0, le=5,
+        validation_alias=AliasChoices("llm_max_retries", "ragas_rate_limit_max_retries"),
+    )
+    llm_retry_base_delay_seconds: float = Field(
+        default=5.0, ge=0, allow_inf_nan=False,
+        validation_alias=AliasChoices("llm_retry_base_delay_seconds", "ragas_retry_base_delay_seconds"),
+    )
+    llm_retry_max_delay_seconds: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False,
+        validation_alias=AliasChoices("llm_retry_max_delay_seconds", "ragas_retry_max_delay_seconds"),
+    )
+    # Optional primary endpoint override. Fallback always uses Google's URL.
     llm_base_url: str = ""
     # Cap on tokens in a generated answer.
-    llm_max_tokens: int = 512
+    llm_max_tokens: int = 1024
     # Maximum wait between response reads for a single Gemini request.
     gemini_read_timeout_seconds: float = Field(default=90.0, gt=0, allow_inf_nan=False)
 
@@ -86,6 +120,9 @@ class Settings(BaseSettings):
     session_cleanup_interval_seconds: int = Field(default=60, ge=0)
     max_retries: int = 3
     rag_top_k: int = 5
+    # Upper bound on total chunks passed forward when supplemental
+    # section-targeted retrieval augments semantic top-k hits.
+    rag_max_combined_chunks: int = Field(default=12, ge=1, le=50)
     # Minimum cosine similarity for a retrieved chunk to count as relevant
     # evidence. Scores are cosine similarity (1 - cosine distance), so higher
     # is more relevant. Must be in [0, 1].
@@ -97,22 +134,43 @@ class Settings(BaseSettings):
     # Phase 5 grounding evaluator produces scores in this range.
     grounding_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
 
+    # --- RAGAS Evaluation (isolated from runtime retrieval grading) ---------
+    ragas_enabled: bool = True
+    ragas_max_tokens: int = Field(default=1024, ge=128)
+    ragas_timeout_seconds: float = Field(default=300.0, gt=0, allow_inf_nan=False)
+    ragas_max_retries: int = Field(default=1, ge=0, le=5)
+    # Number of synthetic questions generated per answer for Answer Relevancy.
+    ragas_answer_relevancy_strictness: int = Field(default=1, ge=1, le=5)
+    # Optional delay between evaluated questions to respect free-tier RPM caps.
+    ragas_inter_question_delay_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+    # --- Observability & security --------------------------------------------
+    metrics_enabled: bool = True
+    # Optional Bearer token protecting /metrics. Empty allows unauthenticated
+    # access (appropriate only on a private network or local development).
+    metrics_token: str = Field(default="", repr=False)
+    # Per-IP sliding-window rate limit (requests/min, 0 = disabled). Skips
+    # /health and /ready probes. Set a positive limit in public deployments.
+    rate_limit_requests_per_minute: int = Field(default=0, ge=0)
+
     # --- CORS settings -------------------------------------------------------
     # Explicit origins avoid invalid wildcard + allow_credentials combinations.
     # Override via BACKEND_CORS_ORIGINS (comma-separated or JSON array).
-    backend_cors_origins: list[str] = [
+    backend_cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
 
-    @model_validator(mode="after")
-    def _validate_cors_origins(self) -> "Settings":
-        """Ensure CORS origins is a list."""
-        if isinstance(self.backend_cors_origins, str):
-            # Handle comma-separated string from environment
-            origins = [origin.strip() for origin in self.backend_cors_origins.split(",")]
-            self.backend_cors_origins = origins
-        return self
+    @field_validator("backend_cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        """Accept either a JSON array or a comma-separated string from env."""
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                return json.loads(stripped)
+            return [origin.strip() for origin in stripped.split(",") if origin.strip()]
+        return value
 
     @property
     def max_upload_bytes(self) -> int:
