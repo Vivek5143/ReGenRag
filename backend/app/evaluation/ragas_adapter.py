@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import threading
 import typing as t
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -29,18 +30,114 @@ from app.generation import llm as llm_module
 from app.generation.rate_limit import is_rate_limit_error
 from app.ingestion import embedder
 
+if t.TYPE_CHECKING:
+    from langchain_core.outputs import LLMResult
+    from ragas.dataset_schema import SingleTurnSample
+
 logger = get_logger(__name__)
 
-# BaseRagasLLM requires these result types. No LangChain provider is used.
-from langchain_core.outputs import Generation, LLMResult  # noqa: E402
-from ragas.dataset_schema import SingleTurnSample  # noqa: E402
-from ragas.embeddings import BaseRagasEmbeddings  # noqa: E402
-from ragas.llms import BaseRagasLLM  # noqa: E402
-from ragas.run_config import RunConfig  # noqa: E402
-from ragas.metrics._answer_relevance import AnswerRelevancy  # noqa: E402
-from ragas.metrics._context_precision import LLMContextPrecisionWithReference  # noqa: E402
-from ragas.metrics._context_recall import LLMContextRecall  # noqa: E402
-from ragas.metrics._faithfulness import Faithfulness  # noqa: E402
+_adapter_lock = threading.Lock()
+_llm_adapter_cls: type[t.Any] | None = None
+_embeddings_adapter_cls: type[t.Any] | None = None
+
+
+def _get_adapter_classes() -> tuple[type[t.Any], type[t.Any]]:
+    """Lazily import RAGAS/LangChain and build adapter subclasses once."""
+    global _llm_adapter_cls, _embeddings_adapter_cls
+    if _llm_adapter_cls is not None and _embeddings_adapter_cls is not None:
+        return _llm_adapter_cls, _embeddings_adapter_cls
+    with _adapter_lock:
+        if _llm_adapter_cls is not None and _embeddings_adapter_cls is not None:
+            return _llm_adapter_cls, _embeddings_adapter_cls
+
+        # BaseRagasLLM requires these result types. No LangChain provider is used.
+        from langchain_core.outputs import Generation, LLMResult
+        from ragas.embeddings import BaseRagasEmbeddings
+        from ragas.llms import BaseRagasLLM
+        from ragas.run_config import RunConfig
+
+        class ReGenRAGLlmAdapter(BaseRagasLLM):
+            """Adapts ReGenRAG's synchronous ``LLMClient`` to ``BaseRagasLLM``."""
+
+            def __init__(
+                self,
+                client: llm_module.LLMClient,
+                *,
+                max_tokens: int | None = None,
+            ) -> None:
+                # BaseRagasLLM.generate uses stop_after_attempt. One attempt prevents
+                # Tenacity from multiplying provider retries after an exhausted 429.
+                super().__init__(run_config=RunConfig(max_retries=1))
+                self._client = client
+                self._max_tokens = max_tokens if max_tokens is not None else settings.ragas_max_tokens
+
+            def is_finished(self, response: LLMResult) -> bool:
+                return bool(response.generations and response.generations[0])
+
+            def _complete_once(self, prompt_text: str) -> str:
+                return self._client.complete(prompt_text, max_tokens=self._max_tokens)
+
+            def generate_text(
+                self,
+                prompt: t.Any,
+                n: int = 1,
+                temperature: float = 0.01,
+                stop: t.Optional[t.List[str]] = None,
+                callbacks: t.Any = None,
+            ) -> LLMResult:
+                prompt_text = prompt.to_string() if hasattr(prompt, "to_string") else str(prompt)
+                generations = [[Generation(text=self._complete_once(prompt_text))] for _ in range(max(1, n))]
+                return LLMResult(generations=generations)
+
+            async def agenerate_text(
+                self,
+                prompt: t.Any,
+                n: int = 1,
+                temperature: t.Optional[float] = 0.01,
+                stop: t.Optional[t.List[str]] = None,
+                callbacks: t.Any = None,
+            ) -> LLMResult:
+                prompt_text = prompt.to_string() if hasattr(prompt, "to_string") else str(prompt)
+                tasks = [asyncio.to_thread(self._complete_once, prompt_text) for _ in range(max(1, n))]
+                texts = await asyncio.gather(*tasks)
+                generations = [[Generation(text=txt)] for txt in texts]
+                return LLMResult(generations=generations)
+
+        class ReGenRAGEmbeddingsAdapter(BaseRagasEmbeddings):
+            """Adapts ReGenRAG's local ``embed_texts`` to ``BaseRagasEmbeddings``."""
+
+            def __init__(
+                self,
+                embed_fn: t.Callable[[list[str]], list[list[float]]] | None = None,
+            ) -> None:
+                super().__init__()
+                self._embed_fn = embed_fn if embed_fn is not None else embedder.embed_texts
+
+            def embed_query(self, text: str) -> t.List[float]:
+                return self._embed_fn([text])[0]
+
+            def embed_documents(self, texts: t.List[str]) -> t.List[t.List[float]]:
+                if not texts:
+                    return []
+                return self._embed_fn(list(texts))
+
+            async def aembed_query(self, text: str) -> t.List[float]:
+                return await asyncio.to_thread(self.embed_query, text)
+
+            async def aembed_documents(self, texts: t.List[str]) -> t.List[t.List[float]]:
+                return await asyncio.to_thread(self.embed_documents, texts)
+
+        _llm_adapter_cls = ReGenRAGLlmAdapter
+        _embeddings_adapter_cls = ReGenRAGEmbeddingsAdapter
+        return _llm_adapter_cls, _embeddings_adapter_cls
+
+
+def __getattr__(name: str) -> t.Any:
+    if name == "ReGenRAGLlmAdapter":
+        return _get_adapter_classes()[0]
+    if name == "ReGenRAGEmbeddingsAdapter":
+        return _get_adapter_classes()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -79,79 +176,6 @@ def _normalize_score(value: object) -> float | None:
     if -1e-6 <= num <= 1.0 + 1e-6:
         return round(min(1.0, max(0.0, num)), 4)
     return None
-
-
-class ReGenRAGLlmAdapter(BaseRagasLLM):
-    """Adapts ReGenRAG's synchronous ``LLMClient`` to ``BaseRagasLLM``."""
-
-    def __init__(
-        self,
-        client: llm_module.LLMClient,
-        *,
-        max_tokens: int | None = None,
-    ) -> None:
-        # BaseRagasLLM.generate uses stop_after_attempt. One attempt prevents
-        # Tenacity from multiplying provider retries after an exhausted 429.
-        super().__init__(run_config=RunConfig(max_retries=1))
-        self._client = client
-        self._max_tokens = max_tokens if max_tokens is not None else settings.ragas_max_tokens
-
-    def is_finished(self, response: LLMResult) -> bool:
-        return bool(response.generations and response.generations[0])
-
-    def _complete_once(self, prompt_text: str) -> str:
-        return self._client.complete(prompt_text, max_tokens=self._max_tokens)
-
-    def generate_text(
-        self,
-        prompt: t.Any,
-        n: int = 1,
-        temperature: float = 0.01,
-        stop: t.Optional[t.List[str]] = None,
-        callbacks: t.Any = None,
-    ) -> LLMResult:
-        prompt_text = prompt.to_string() if hasattr(prompt, "to_string") else str(prompt)
-        generations = [[Generation(text=self._complete_once(prompt_text))] for _ in range(max(1, n))]
-        return LLMResult(generations=generations)
-
-    async def agenerate_text(
-        self,
-        prompt: t.Any,
-        n: int = 1,
-        temperature: t.Optional[float] = 0.01,
-        stop: t.Optional[t.List[str]] = None,
-        callbacks: t.Any = None,
-    ) -> LLMResult:
-        prompt_text = prompt.to_string() if hasattr(prompt, "to_string") else str(prompt)
-        tasks = [asyncio.to_thread(self._complete_once, prompt_text) for _ in range(max(1, n))]
-        texts = await asyncio.gather(*tasks)
-        generations = [[Generation(text=txt)] for txt in texts]
-        return LLMResult(generations=generations)
-
-
-class ReGenRAGEmbeddingsAdapter(BaseRagasEmbeddings):
-    """Adapts ReGenRAG's local ``embed_texts`` to ``BaseRagasEmbeddings``."""
-
-    def __init__(
-        self,
-        embed_fn: t.Callable[[list[str]], list[list[float]]] | None = None,
-    ) -> None:
-        super().__init__()
-        self._embed_fn = embed_fn if embed_fn is not None else embedder.embed_texts
-
-    def embed_query(self, text: str) -> t.List[float]:
-        return self._embed_fn([text])[0]
-
-    def embed_documents(self, texts: t.List[str]) -> t.List[t.List[float]]:
-        if not texts:
-            return []
-        return self._embed_fn(list(texts))
-
-    async def aembed_query(self, text: str) -> t.List[float]:
-        return await asyncio.to_thread(self.embed_query, text)
-
-    async def aembed_documents(self, texts: t.List[str]) -> t.List[t.List[float]]:
-        return await asyncio.to_thread(self.embed_documents, texts)
 
 
 def _run_coroutine_sync(coro: t.Coroutine[t.Any, t.Any, t.Any], timeout_seconds: float) -> t.Any:
@@ -226,9 +250,16 @@ def evaluate_sample(
             }
         )
 
+    from ragas.dataset_schema import SingleTurnSample
+    from ragas.metrics._answer_relevance import AnswerRelevancy
+    from ragas.metrics._context_precision import LLMContextPrecisionWithReference
+    from ragas.metrics._context_recall import LLMContextRecall
+    from ragas.metrics._faithfulness import Faithfulness
+
+    llm_adapter_cls, embeddings_adapter_cls = _get_adapter_classes()
     client = llm_client if llm_client is not None else llm_module.get_llm_client("ragas")
-    ragas_llm = ReGenRAGLlmAdapter(client, max_tokens=settings.ragas_max_tokens)
-    ragas_embeddings = ReGenRAGEmbeddingsAdapter(embed_fn)
+    ragas_llm = llm_adapter_cls(client, max_tokens=settings.ragas_max_tokens)
+    ragas_embeddings = embeddings_adapter_cls(embed_fn)
 
     has_reference = bool(reference_answer and reference_answer.strip())
     has_contexts = bool(retrieved_contexts)

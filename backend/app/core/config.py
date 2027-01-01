@@ -110,19 +110,19 @@ class Settings(BaseSettings):
     gemini_read_timeout_seconds: float = Field(default=90.0, gt=0, allow_inf_nan=False)
 
     # --- Embeddings ---------------------------------------------------------
-    # Local sentence-transformers model run on-device (no API key, no external
-    # calls). all-MiniLM-L6-v2 emits 384-dim vectors, matching the pgvector
-    # column (EMBEDDING_DIMENSION).
+    # Local FP32 ONNX embedding model directory (contains model.onnx and
+    # tokenizer.json). Resolves to /data/models inside the backend Docker image.
+    embedding_model_dir: Path = _PROJECT_ROOT / "data" / "models"
+    # Logical model identifier (all-MiniLM-L6-v2 emits 384-dim vectors matching
+    # the pgvector column EMBEDDING_DIMENSION).
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     # Embedding dimension for the pgvector column. Must match the actual output
     # dimension of EMBEDDING_MODEL; the embedder verifies this at load time and
     # refuses to run on a mismatch. Changing it requires a new migration.
     embedding_dimension: int = 384
-    # Batch size used by the embedder so many chunks are encoded in one call.
-    embedding_batch_size: int = 32
-    # Seed applied at model load so embeddings are deterministic for the same
-    # input.
-    embedding_seed: int = 42
+    # Batch size used by the embedder. Default 2 keeps peak RAM low on
+    # memory-constrained hosts (override via EMBEDDING_BATCH_SIZE).
+    embedding_batch_size: int = Field(default=2, ge=1)
 
     # --- Chunking -----------------------------------------------------------
     # Character-based chunk window and overlap between consecutive chunks.
@@ -204,6 +204,8 @@ class Settings(BaseSettings):
             self.upload_dir = (_PROJECT_ROOT / self.upload_dir).resolve()
         if not self.processed_dir.is_absolute():
             self.processed_dir = (_PROJECT_ROOT / self.processed_dir).resolve()
+        if not self.embedding_model_dir.is_absolute():
+            self.embedding_model_dir = (_PROJECT_ROOT / self.embedding_model_dir).resolve()
         return self
 
     @model_validator(mode="after")

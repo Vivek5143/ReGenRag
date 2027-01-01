@@ -13,8 +13,10 @@ pgvector==0.3.6
 
 # PDF text extraction (lightweight, pure-Python, text-based PDFs).
 pypdf==5.1.0
-# Local on-device embeddings. Installs torch as a transitive dependency.
-sentence-transformers==3.3.1
+# Local on-device embeddings via FP32 ONNX Runtime (no PyTorch at runtime).
+onnxruntime==1.23.2
+tokenizers==0.23.3
+numpy==2.2.6
 # Groq OpenAI-compatible REST, Gemini generateContent and model checks.
 httpx==0.28.1
 

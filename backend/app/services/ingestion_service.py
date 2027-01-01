@@ -51,6 +51,8 @@ def ingest_document(db: DbSession, document: Document) -> Document:
             chunk_size=settings.chunk_size,
             chunk_overlap=settings.chunk_overlap,
         )
+        pages.clear()
+        del pages
         logger.info(
             "chunks created document_id=%s chunk_count=%s",
             document_id, len(chunks),
@@ -62,6 +64,8 @@ def ingest_document(db: DbSession, document: Document) -> Document:
             document_id, len(texts),
         )
         vectors = embedder.embed_texts(texts)
+        texts.clear()
+        del texts
         logger.info(
             "embedding generation completed document_id=%s vectors=%s",
             document_id, len(vectors),
