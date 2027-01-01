@@ -5,6 +5,7 @@ DATABASE_URL unless TEST_DATABASE_URL is set). They require PostgreSQL but no
 LLM keys, no embedding downloads, and no network access.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -20,9 +21,21 @@ from app.core.config import settings
 from app.db.database import Base
 
 
+def _is_neon_host(hostname: str | None) -> bool:
+    return bool(hostname and hostname.lower().endswith(".neon.tech"))
+
+
 def _resolve_test_url() -> str:
     """Return the test database URL, creating the database name if needed."""
+    allow_remote = os.environ.get("ALLOW_REMOTE_TEST_DB") == "1"
     if settings.test_database_url:
+        url = make_url(settings.test_database_url)
+        if _is_neon_host(url.host) and not allow_remote:
+            pytest.fail(
+                "TEST_DATABASE_URL points to a Neon host. Use a local PostgreSQL "
+                "database, or set ALLOW_REMOTE_TEST_DB=1 only for a dedicated "
+                "throwaway test branch."
+            )
         return settings.test_database_url
     if not settings.database_url:
         pytest.fail(
@@ -30,6 +43,11 @@ def _resolve_test_url() -> str:
             "backend/.env and set DATABASE_URL."
         )
     url = make_url(settings.database_url)
+    if _is_neon_host(url.host) and not allow_remote:
+        pytest.fail(
+            "Refusing to derive a test database from a Neon DATABASE_URL. "
+            "Set TEST_DATABASE_URL to a local PostgreSQL database."
+        )
     db_name = url.database or "regenrag"
     if not db_name.endswith("_test"):
         db_name = f"{db_name}_test"

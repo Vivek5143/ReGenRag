@@ -58,9 +58,17 @@ class Settings(BaseSettings):
     # PostgreSQL + pgvector URL, e.g.
     # postgresql+psycopg2://user:pass@localhost:5432/regenrag
     database_url: str = Field(default="", repr=False)
+    # Optional direct (non-pooled) PostgreSQL URL for Alembic migrations when
+    # DATABASE_URL differs from the migration URL. Falls back to DATABASE_URL.
+    database_url_unpooled: str = Field(default="", repr=False)
     # Optional isolated database used by the test suite. If left empty, tests
     # derive one from DATABASE_URL (e.g. "regenrag" -> "regenrag_test").
     test_database_url: str = Field(default="", repr=False)
+
+    @property
+    def direct_database_url(self) -> str:
+        """Direct connection URL for migrations, defaulting to DATABASE_URL."""
+        return self.database_url_unpooled or self.database_url
 
     # --- LLM provider (configurable, never hardcoded credentials) ----------
     llm_provider: str = "groq"

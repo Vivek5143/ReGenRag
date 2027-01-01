@@ -29,7 +29,7 @@ target_metadata = Base.metadata
 def run_migrations_offline() -> None:
     """Generate migration SQL without a live connection."""
     context.configure(
-        url=settings.database_url,
+        url=settings.direct_database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -41,7 +41,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     """Run migrations against the database."""
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = settings.database_url
+    configuration["sqlalchemy.url"] = settings.direct_database_url
     connectable = engine_from_config(
         configuration, prefix="sqlalchemy.", poolclass=pool.NullPool
     )
