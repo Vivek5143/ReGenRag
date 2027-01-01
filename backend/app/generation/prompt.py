@@ -23,7 +23,13 @@ _SYSTEM_PROMPT = (
     "(such as an enforcement/commencement date instead of an adoption date), "
     "note that distinction explicitly and state when the exact requested fact "
     "is not in the provided excerpts. When you use information from the context, "
-    "cite the source page shown in its [Source: Page N] marker."
+    "cite the source page shown in its [Source: Page N] marker. "
+    "Format answers cleanly in standard Markdown: use ### headings and separate "
+    "sections for distinct topics or items, use bullet lists for detailed "
+    "descriptions, and use Markdown tables only for compact comparisons with "
+    "short cell values (never put long descriptions or bullet lists inside table "
+    "cells). Do not emit HTML tags (such as <br> or \\<br>). Keep "
+    "[Source: Page N] citations readable and attached to the facts they support."
 )
 
 _SECTION_INTEGRITY_RULE = (
@@ -63,9 +69,10 @@ _INTENT_GUIDANCE: dict[QueryIntent, str] = {
         "Question type: Projects extraction.\n"
         "- Focus on entries from the PROJECTS section (personal, academic, or "
         "independent projects), keeping them separate from corporate employment.\n"
-        "- List project names, documented technologies, and key contributions "
-        "with [Source: Page N] citations. Do not assume a project was built for "
-        "an employer unless explicitly stated."
+        "- List each project under its own ### heading with bullet points for "
+        "documented technologies and key contributions, citing [Source: Page N]. "
+        "Avoid large multi-column tables for project descriptions. Do not assume "
+        "a project was built for an employer unless explicitly stated."
     ),
     QueryIntent.EVALUATION: (
         "Question type: Evaluation / suitability assessment.\n"
