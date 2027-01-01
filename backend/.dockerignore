@@ -1,5 +1,6 @@
 .venv
 .env*
+.local-mail
 **/__pycache__
 .pytest_cache
 *.log

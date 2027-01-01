@@ -8,13 +8,14 @@ from datetime import datetime
 from pathlib import Path
 
 import anyio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session as DbSession
 
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.database import get_session_local
 from app.db.enums import SessionStatus
+from app.db.models.account import AccountLink
 from app.db.models.document import Document
 from app.db.models.session import Session
 from app.services import storage
@@ -26,6 +27,7 @@ logger = get_logger(__name__)
 def _sweep_expired_sessions() -> None:
     session_factory = get_session_local()
     with session_factory() as db:
+        db.execute(delete(AccountLink).where(AccountLink.expires_at <= func.now()))
         cleanup_expired_sessions(db)
 
 

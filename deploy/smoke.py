@@ -26,6 +26,9 @@ def main() -> None:
         env_file = base / "test.env"
         env_file.write_text(
             f"APP_USERS=smoke:{salt.hex()}:{digest.hex()}\n"
+            "EMAIL_ACCOUNTS_ENABLED=true\nSMTP_HOST=127.0.0.1\nSMTP_USERNAME=offline\n"
+            f"SMTP_PASSWORD={secrets.token_hex(20)}\nSMTP_FROM=accounts@example.com\n"
+            "SMTP_MAX_CONCURRENCY=1\nSMTP_REQUESTS_PER_MINUTE=1\n"
             "LLM_PROVIDER=ollama\nLLM_MODEL=offline-fixture\nHF_HUB_OFFLINE=1\n",
             encoding="utf-8",
         )
@@ -89,6 +92,14 @@ def main() -> None:
             check("GET", "/", 200)
             check("GET", "/metrics", 404)
             check("GET", "/api/v1/evaluation/overview", 401)
+            state = check("GET", "/api/v1/auth/session", 200)
+            if not state.get("email_accounts") or not state.get("operator_login") or state.get("local_mail"):
+                raise RuntimeError("Expected production email and operator accounts")
+            # This address has no account. No email should be sent by this test.
+            email = {"email": "offline@example.com"}
+            check("POST", "/api/v1/auth/forgot-password", 202, email)
+            check("POST", "/api/v1/auth/signup", 429, email)
+            check("POST", "/api/v1/auth/verify-email", 422, {**email, "token": "", "password": password})
             check("POST", "/api/v1/auth/login", 200, {"username": "smoke", "password": password})
             workspace = check("POST", "/api/v1/sessions", 201)
             check("GET", "/api/v1/evaluation/overview", 200)

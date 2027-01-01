@@ -3,8 +3,8 @@
     request_body {
         max_size 25MB
     }
-    @login path /api/v1/auth/login
-    request_body @login {
+    @accounts path /api/v1/auth/*
+    request_body @accounts {
         max_size 4KB
     }
     handle /api/* {

@@ -27,7 +27,7 @@ Copy the templates (never commit real `.env` files):
 
 ```bash
 cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env   # optional; dev defaults to http://127.0.0.1:8000
+cp frontend/.env.example frontend/.env   # optional; leave VITE_API_BASE_URL blank
 ```
 
 Set `DATABASE_URL` (and `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` for live
@@ -69,6 +69,49 @@ cd frontend
 npm run build     # runs tsc -b && vite build -> dist/
 npm run preview
 ```
+
+## Testing sign-in locally
+
+To run the browser regression tests, use Node.js 22 from `frontend/`.
+The tests serve the production build on loopback and simulate the API,
+including slow session checks. They do not need a mailbox or an API server.
+
+```bash
+npm ci
+npx playwright install chromium
+npm run build
+npm run test:auth
+```
+
+Install the current backend requirements, apply `alembic upgrade head` and set
+`EMAIL_ACCOUNTS_ENABLED=true` in `backend/.env`. Put `http://localhost:5173`
+first in `BACKEND_CORS_ORIGINS`. Leave `SMTP_HOST` empty and restart the API.
+Keep both servers on loopback.
+
+1. Open `http://localhost:5173` and select **Sign up**. Use an address such
+   as `reader@example.com`. The development mailbox saves messages under
+   `backend/.local-mail/` without sending anything externally.
+2. Open the newest text file, copy the entire link including its fragment,
+   then confirm the email and choose a password of 15 to 256 characters.
+   Account creation signs you in. Treat these files as private and remove
+   test messages when done. Never host this folder.
+3. Sign out, select **Forgot password?**, and use the latest reset email.
+   After changing the password, sign in again. A reset ends previous sessions.
+
+### Operator accounts
+
+From `backend/`, run `python -m app.core.auth localtest`. Enter a local-only
+password twice, put the generated record in `APP_USERS` in `backend/.env`, and
+restart the API. Anonymous development requires both a blank `APP_USERS`
+and `EMAIL_ACCOUNTS_ENABLED=false`.
+Use separate accounts in `backend/.env.production`.
+
+Open `http://localhost:5173` in Chrome or Edge. Leave `VITE_API_BASE_URL`
+blank so Vite proxies `/api/`, `/health` and `/ready` to
+`http://127.0.0.1:8000`. This keeps the session cookie on the frontend host.
+Sign in, refresh to confirm the session persists, then select **Sign out**
+in the top bar. Refresh again to confirm the sign-in form returns.
+Anonymous documents and evaluation history stay separate from the account.
 
 ## Docker Compose
 

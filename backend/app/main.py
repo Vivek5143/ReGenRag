@@ -86,6 +86,9 @@ def create_app() -> FastAPI:
         description="Self-healing RAG for evidence-grounded document intelligence.",
     )
 
+    # Mail waits for independent capacity before taking a worker thread.
+    app.state.mail_limiter = anyio.CapacityLimiter(settings.smtp_max_concurrency)
+
     # Add request ID middleware
     app.add_middleware(RequestIDMiddleware)
 

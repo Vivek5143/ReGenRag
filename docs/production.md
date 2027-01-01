@@ -17,13 +17,14 @@ python deploy/smoke.py
 The check builds both images, creates a random Compose project with its own
 volumes and dummy offline provider, migrates a fresh database, and uses a
 loopback HTTPS port. It trusts the temporary Caddy CA only in the test client.
-It checks sign-in, session creation and removal, the evaluation dashboard API,
-and sign-out. It removes the temporary services and volumes on exit.
-It does not exercise model downloads, real DNS or external inference.
+It checks email and operator login settings, the shared mail limit, invalid
+verification input, sign-in, workspace creation and removal, the evaluation
+dashboard API and sign-out. It removes the temporary services and volumes on
+exit. It does not exercise live SMTP, model downloads, real DNS or external inference.
 
 For a release from Git, inspect `git status --short --untracked-files=all`
 and include the runtime sources, tests, lockfiles, all migrations through
-`0004`, both Dockerfiles, Nginx, Compose, the deployment files and CI workflow.
+`0005`, both Dockerfiles, Nginx, Compose, the deployment files and CI workflow.
 Keep credentials, local tooling, user PDFs and evaluation exports outside Git.
 Repeat the check from a clean checkout of the release commit.
 
@@ -46,7 +47,18 @@ Repeat the check from a clean checkout of the release commit.
    host's secret store. Leave `TEST_DATABASE_URL` blank. Compose sets the
    database URL, production mode, storage paths, HTTPS origin, rate limit and
    metrics settings. Leave metrics disabled on public hosts.
-4. Create a separate account per person. From `backend/` in the Python
+4. For public registration, set `EMAIL_ACCOUNTS_ENABLED=true` in
+   `backend/.env.production`. Set `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`
+   and `SMTP_FROM` using a transactional email service and a verified sender.
+   Use `SMTP_PORT=587` for STARTTLS or `465` for implicit TLS. Allow outbound
+   access to that port. Configure the sender domain with your provider and
+   disable click tracking for account emails. Compose supplies
+   `https://${PUBLIC_DOMAIN}` as the first allowed browser origin. This is
+   the address used in email links. Leave `APP_USERS` empty for email-only login.
+   Production rejects missing mail settings when email accounts are enabled.
+   Startup validation does not prove that the provider accepts or delivers mail.
+5. Optional operator logins can coexist with email accounts. If public signup
+   is disabled, at least one operator is required. From `backend/` in the Python
    environment with `requirements.txt` installed, run
 
    ```bash
@@ -58,7 +70,7 @@ Repeat the check from a clean checkout of the release commit.
    records with commas. Treat the records as sensitive. Names are stable owner
    IDs. Never reassign a former user's name. To change or remove access, update
    the records and recreate the API container. This invalidates existing logins.
-5. Allow outbound access to the configured providers and the embedding model
+6. Allow outbound access to the configured providers and the embedding model
    registry for the initial local model download. The model cache persists on
    its own volume. Ensure sufficient memory, free disk and provider quota.
 
@@ -69,6 +81,33 @@ docker compose --env-file .env.production --profile tls config --quiet
 docker compose --env-file .env.production build
 docker compose --env-file .env.production run --rm --no-deps backend python -c "from app.core.auth import validate_deployment; validate_deployment()"
 ```
+
+## Verify public accounts on staging
+
+Apply migration `0005` before enabling email accounts. Keep the feature enabled
+once users register. Turning it off also disables their login and recovery.
+Operator usernames keep their existing workspaces. Email accounts use permanent
+UUIDs in a separate owner namespace.
+
+- Register with an inbox you control. Confirm the link uses the staging HTTPS
+  address and opens a form for that address and a new password. Registration
+  completes only after the form succeeds. Try the link again to check rejection.
+- Use **Forgot password?** and change the password. Check the notification,
+  confirm the previous password and another browser's session no longer work,
+  then sign in with the new password and check the original workspace.
+- Check spam filtering and delivery latency. Mail is sent by an in-process
+  background task. Monitor `account_mail_failed` and `account_link_failed`.
+  Interrupted or failed messages require a new request. A recipient can request
+  a replacement after one minute. Only the latest link works for each action.
+- Set `SMTP_MAX_CONCURRENCY` (default 3, range 1–10) and
+  `SMTP_REQUESTS_PER_MINUTE` (default 30) in the private backend environment
+  to match the provider's capacity. Signup, forgot-password and reset requests
+  share the per-process budget across IPs. It counts attempts even if they
+  produce no email. Over-budget requests receive HTTP 429 before a link is
+  created or consumed. Mail jobs wait outside the shared worker pool. Keep the
+  provider's daily sending limit enabled as well.
+- Confirm rate limits and provider spending limits before opening access.
+  A verified account can use the configured inference providers.
 
 ## Public cutover
 
@@ -102,6 +141,11 @@ remove production volumes during rollback.
   Use `POST /api/v1/auth/login` with JSON fields `username` and `password`.
   Keep the cookie and send `X-ReGenRAG: 1` on all writes, including login
   and logout. `GET /api/v1/auth/session` reports the current account.
+  For email accounts use the email address as `username`. The signup and
+  forgot-password endpoints both accept an email and return a generic 202.
+  Verification and reset links expire in 30 minutes. The API stores only a
+  digest of each random token. Opening a link does not consume it.
+  Email addresses and salted password hashes persist beyond PDF expiration.
   Sign-out ends browser access. Use **Clear workspace** for immediate PDF
   deletion. Evaluation answers and evidence are stored with the dataset
   beyond workspace expiry. Delete the dataset when retention is no longer needed.
@@ -113,5 +157,5 @@ remove production volumes during rollback.
   status so a user can resume the missing work. No provider charges are
   automatically initiated by a restart.
 - Do not scale replicas or Uvicorn workers until login sessions, throttling and
-  provider queues are shared. This setup supports operator-managed accounts
-  and has no public registration or password reset service.
+  provider queues are shared. Verified accounts and one-time links live in
+  PostgreSQL. Browser sessions and password reset revocation use one API process.

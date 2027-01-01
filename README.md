@@ -301,17 +301,19 @@ npm run dev
 # -> http://localhost:5173
 ```
 
-Vite connects directly to `http://127.0.0.1:8000` in development. Set
-`VITE_API_BASE_URL` in `frontend/.env` to override the API origin before
-starting Vite or building. Production defaults to the frontend origin.
+Vite proxies API requests to `http://127.0.0.1:8000` in development. Leave
+`VITE_API_BASE_URL` blank so the browser uses the frontend origin for login
+in both development and production. See [testing sign-in locally](docs/development.md#testing-sign-in-locally).
 `npm run build` produces a production build in `frontend/dist/`.
 
 ### Full stack with Docker
 
 See [production setup and verification](docs/production.md) for account creation,
 the isolated HTTPS smoke test, and the optional Caddy profile. Production
-requires a private database password, explicit domain and named accounts.
-Local Python and Vite development still work without sign-in. Run
+requires a private database password, explicit domain and authentication.
+Enable `EMAIL_ACCOUNTS_ENABLED` with SMTP for verified public signup and
+password recovery. Operator accounts can still sign in with a username.
+Local development supports a file mailbox and optional anonymous access. Run
 `alembic upgrade head` before starting an existing local installation.
 
 The dashboard submits evaluations and retries with `?background=true`, receives

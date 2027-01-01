@@ -89,6 +89,13 @@ def _clean_tables(engine):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_local_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only tests that provision their own users should require a login."""
+    monkeypatch.setattr(settings, "app_users", "")
+    monkeypatch.setattr(settings, "email_accounts_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _fake_embedding_model():
     """Serve a fake local embedding model so tests never download a real one."""
     from app.ingestion import embedder

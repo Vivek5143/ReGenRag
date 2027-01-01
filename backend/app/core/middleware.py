@@ -35,6 +35,10 @@ logger = get_logger(__name__)
 
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_EXEMPT_PATHS = frozenset({"/health", "/ready"})
+_MAIL_PATHS = frozenset({
+    "/api/v1/auth/signup", "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password",
+})
+_AUTH_LIMIT_PATHS = _MAIL_PATHS | {"/api/v1/auth/login", "/api/v1/auth/verify-email"}
 _rate_limit_lock = threading.Lock()
 _rate_limit_hits: dict[str, collections.deque[float]] = collections.defaultdict(
     collections.deque
@@ -47,15 +51,15 @@ def reset_rate_limiter() -> None:
         _rate_limit_hits.clear()
 
 
-def _is_rate_limited(client_ip: str, limit: int, now: float) -> bool:
-    """Sliding-window per-IP rate check; returns True when over limit."""
+def _is_rate_limited(key: str, limit: int, now: float) -> bool:
+    """Sliding-window check for a client, route or shared service budget."""
     cutoff = now - _RATE_LIMIT_WINDOW_SECONDS
     with _rate_limit_lock:
         if len(_rate_limit_hits) > 1024:
             stale = [ip for ip, q in _rate_limit_hits.items() if not q or q[-1] < cutoff]
             for ip in stale:
                 del _rate_limit_hits[ip]
-        bucket = _rate_limit_hits[client_ip]
+        bucket = _rate_limit_hits[key]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
@@ -74,11 +78,12 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
         # Start timing
         start_time = time.time()
+        monotonic_now = time.monotonic()
 
         client_ip = request.client.host if request.client else "unknown"
         limit = settings.rate_limit_requests_per_minute
         if limit > 0 and request.url.path not in _RATE_LIMIT_EXEMPT_PATHS:
-            if _is_rate_limited(client_ip, limit, time.monotonic()):
+            if _is_rate_limited(client_ip, limit, monotonic_now):
                 response = create_error_response(
                     request,
                     status_code=429,
@@ -94,13 +99,17 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
         # Reject anonymous requests before FastAPI parses multipart uploads.
         # The router dependency also checks ownership and the write header.
         path = request.url.path.rstrip("/")
-        if (settings.app_users and path.startswith("/api/v1/")
+        if (settings.auth_required and path.startswith("/api/v1/")
                 and not path.startswith("/api/v1/auth/") and not current_user(request)):
             response = create_error_response(request, 401, "AccessError", "Sign in to continue.")
             response.headers["X-Request-ID"] = request_id
             _apply_security_headers(response, path)
             return response
-        if path == "/api/v1/auth/login" and _is_rate_limited("login:" + client_ip, 10, time.monotonic()):
+        if request.method == "POST" and path in _AUTH_LIMIT_PATHS and (
+            _is_rate_limited(path + ":" + client_ip, 10, monotonic_now)
+            or (path in _MAIL_PATHS and settings.email_accounts_enabled
+                and _is_rate_limited("account-mail", settings.smtp_requests_per_minute, monotonic_now))
+        ):
             response = create_error_response(request, 429, "RateLimitExceeded", "Try again in a minute.")
             response.headers["Retry-After"] = "60"
             response.headers["X-Request-ID"] = request_id
@@ -318,6 +327,14 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 
 
 async def request_validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if request.url.path.rstrip("/").startswith("/api/v1/auth/"):
+        # Restrict the client-facing detail to a known field, never a submitted value.
+        fields = {"email", "username", "token", "password"}
+        field = next((err["loc"][-1] for err in exc.errors()
+                      if err["loc"] and err["loc"][-1] in fields), None)
+        return create_error_response(request, 422, "RequestValidationError",
+                                     "Invalid account details.", detail=field)
+
     # RequestValidationError doesn't have status_code, but we can use 422 (Unprocessable Entity)
     # Extract the error details for better debugging
     error_details = []

@@ -17,7 +17,7 @@ services:
       - METRICS_TOKEN=${METRICS_TOKEN:-}
       - RATE_LIMIT_REQUESTS_PER_MINUTE=${RATE_LIMIT_REQUESTS_PER_MINUTE:-60}
     env_file:
-      - ${BACKEND_ENV_FILE:-./backend/.env}
+      - ${BACKEND_ENV_FILE:-./backend/.env.production}
     volumes:
       - ${UPLOAD_MOUNT:-./data/uploads}:/data/uploads
       - ${PROCESSED_MOUNT:-./data/processed}:/data/processed

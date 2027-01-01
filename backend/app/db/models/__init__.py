@@ -7,6 +7,7 @@ from app.db.enums import (  # noqa: F401
     EvaluationRunStatus,
     SessionStatus,
 )
+from app.db.models.account import AccountLink, UserAccount  # noqa: F401
 from app.db.models.document import Document  # noqa: F401
 from app.db.models.document_chunk import DocumentChunk  # noqa: F401
 from app.db.models.evaluation import (  # noqa: F401

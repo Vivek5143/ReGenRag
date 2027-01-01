@@ -1,4 +1,4 @@
-"""Operator-provisioned accounts and opaque browser sessions for one API worker."""
+"""Password checks and opaque browser sessions for one API worker."""
 
 import getpass
 import hashlib
@@ -7,6 +7,7 @@ import re
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import Request, Response
@@ -18,21 +19,41 @@ from app.core.exceptions import AccessError
 COOKIE = "__Host-regenrag"
 LOGIN_TTL_SECONDS = 8 * 3600
 _NAME = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
-_sessions: dict[str, tuple[str, float]] = {}
+
+
+@dataclass(frozen=True)
+class Identity:
+    owner_id: str
+    username: str
+
+
+_sessions: dict[str, tuple[Identity, float]] = {}
 _lock = threading.Lock()
 _hash_slots = threading.BoundedSemaphore(2)
 
 
 def _derive(password: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=3,
-                          dklen=32, maxmem=64 * 1024 * 1024)
+    if not _hash_slots.acquire(blocking=False):
+        raise AccessError(429, "Please wait a moment before trying again.")
+    try:
+        return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=3,
+                              dklen=32, maxmem=64 * 1024 * 1024)
+    finally:
+        _hash_slots.release()
+
+
+def hash_password(password: str) -> tuple[bytes, bytes]:
+    if not 15 <= len(password) <= 256:
+        raise ValueError("Use a password of 15 to 256 characters.")
+    salt = secrets.token_bytes(16)
+    return salt, _derive(password, salt)
 
 
 def password_record(username: str, password: str) -> str:
     if not _NAME.fullmatch(username) or not 15 <= len(password) <= 256:
         raise ValueError("Use a valid account name and a password of 15 to 256 characters.")
-    salt = secrets.token_bytes(16)
-    return f"{username}:{salt.hex()}:{_derive(password, salt).hex()}"
+    salt, digest = hash_password(password)
+    return f"{username}:{salt.hex()}:{digest.hex()}"
 
 
 def _accounts() -> dict[str, tuple[bytes, bytes]]:
@@ -51,10 +72,15 @@ def validate_deployment() -> None:
     """Reject unsafe settings before serving any production traffic."""
     if settings.app_env not in {"development", "test", "production"}:
         raise RuntimeError("APP_ENV must be development, test or production.")
-    if settings.app_users or settings.app_env == "production":
+    if settings.app_users:
         _accounts()
+    if settings.email_accounts_enabled:
+        from app.services.account_mail import validate_configuration
+        validate_configuration()
     if settings.app_env != "production":
         return
+    if not settings.auth_required:
+        raise RuntimeError("Enable email accounts or configure APP_USERS.")
     origins = settings.backend_cors_origins
     if not origins or any(
         not origin.startswith("https://") or "*" in origin or not urlsplit(origin).hostname
@@ -82,7 +108,7 @@ def require_write_header(request: Request) -> None:
         raise AccessError(403, "Use the signed-in application to submit this request.")
 
 
-def current_user(request: Request) -> str | None:
+def current_user(request: Request) -> Identity | None:
     token = request.cookies.get(COOKIE, "")
     with _lock:
         session = _sessions.get(token)
@@ -92,20 +118,27 @@ def current_user(request: Request) -> str | None:
     return None
 
 
-def login(request: Request, response: Response, username: str, password: str) -> None:
+def revoke_sessions(owner_id: str) -> None:
+    with _lock:
+        for token, (user, _) in list(_sessions.items()):
+            if user.owner_id == owner_id:
+                del _sessions[token]
+
+
+def login(request: Request, response: Response, username: str, password: str,
+          *, owner_id: str | None = None, credentials: tuple[bytes, bytes] | None = None) -> None:
     require_write_header(request)
-    if not settings.app_users:
+    if not settings.auth_required:
         raise AccessError(403, "Account login is disabled.")
-    account = _accounts().get(username)
-    salt, expected = account or (bytes(16), bytes(32))
-    if not _hash_slots.acquire(blocking=False):
-        raise AccessError(429, "Please wait a moment before signing in again.")
-    try:
-        valid = hmac.compare_digest(_derive(password, salt), expected)
-    finally:
-        _hash_slots.release()
-    if not valid or not account:
-        raise AccessError(401, "Incorrect username or password.")
+    if settings.app_users and owner_id is None:
+        credentials = _accounts().get(username)
+    salt, expected = credentials or (bytes(16), bytes(32))
+    if not hmac.compare_digest(_derive(password, salt), expected) or not credentials:
+        raise AccessError(401, "Incorrect email, username or password.")
+    start_session(request, response, Identity(owner_id or username, username))
+
+
+def start_session(request: Request, response: Response, identity: Identity) -> None:
     now = time.monotonic()
     token = secrets.token_urlsafe(32)
     with _lock:
@@ -113,7 +146,7 @@ def login(request: Request, response: Response, username: str, password: str) ->
             if expires <= now:
                 del _sessions[old]
         _sessions.pop(request.cookies.get(COOKIE, ""), None)
-        _sessions[token] = (username, now + LOGIN_TTL_SECONDS)
+        _sessions[token] = (identity, now + LOGIN_TTL_SECONDS)
     response.set_cookie(COOKIE, token, secure=True, httponly=True,
                         samesite="strict", path="/", max_age=LOGIN_TTL_SECONDS)
 

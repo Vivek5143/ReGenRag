@@ -63,8 +63,14 @@ def login(browser, name, password):
     assert reply.json()["username"] == name
 
 
+def test_unconfigured_development_does_not_prompt_for_login(client):
+    assert client.get(API + "/auth/session").json() == {"required": False, "username": None}
+
+
 def test_auth_required_csrf_and_logout(accounts):
     browser, password = accounts
+    signed_out = {"required": True, "username": None}
+    assert browser.get(API + "/auth/session").json() == signed_out
     assert browser.get(EVAL + "/overview").status_code == 401
     assert browser.post(API + "/sessions").status_code == 401
     assert browser.get("/health").status_code == 200
@@ -72,10 +78,12 @@ def test_auth_required_csrf_and_logout(accounts):
         "username": "alice", "password": "wrong",
     }).status_code == 401
     login(browser, "alice", password)
+    assert browser.get(API + "/auth/session").json() == {"required": True, "username": "alice"}
     assert browser.post(API + "/sessions", headers={"X-ReGenRAG": ""}).status_code == 403
     cookie = browser.headers.copy()
     cookie["cookie"] = "; ".join(f"{k}={v}" for k, v in browser.cookies.items())
     assert browser.post(API + "/auth/logout").status_code == 204
+    assert browser.get(API + "/auth/session").json() == signed_out
     assert browser.get(EVAL + "/overview", headers=cookie).status_code == 401
 
 

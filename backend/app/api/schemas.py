@@ -8,12 +8,36 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.db.enums import DocumentStatus, SessionStatus
 from app.retrieval.failure_classifier import RetrievalFailureCategory
 from app.retrieval.query_intent import QueryIntent
 from app.services.rag_service import HealingAction, RetrievalDecision
+from app.services.account_mail import normalize_email
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=1, max_length=254)
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class AccountEmail(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def validate_address(cls, value: str) -> str:
+        return normalize_email(value)
+
+
+class AccountPassword(BaseModel):
+    token: SecretStr = Field(min_length=1, max_length=128)
+    password: SecretStr = Field(min_length=15, max_length=256)
+
+
+class VerifyAccount(AccountEmail, AccountPassword):
+    """Require the recipient's address before creating a signed-in browser session."""
 
 
 class LivenessResponse(BaseModel):

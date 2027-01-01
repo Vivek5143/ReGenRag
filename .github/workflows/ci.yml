@@ -61,3 +61,7 @@ jobs:
         run: npm ci
       - name: Type-check and build
         run: npm run build
+      - name: Check email verification and password reset in Chromium
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:auth

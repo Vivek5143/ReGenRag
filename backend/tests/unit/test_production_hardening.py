@@ -8,6 +8,7 @@ import pytest
 from fastapi import UploadFile
 from fastapi.testclient import TestClient
 
+from app.core import middleware
 from app.core.config import Settings, settings
 from app.core.exceptions import DocumentValidationError
 from app.core.middleware import reset_rate_limiter
@@ -105,5 +106,31 @@ def test_rate_limit_enforced_and_health_exempt(monkeypatch):
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "60"
         assert limited.json()["error"]["type"] == "RateLimitExceeded"
+    finally:
+        reset_rate_limiter()
+
+
+def test_auth_rate_limit_shares_monotonic_clock_during_pruning(monkeypatch):
+    import collections
+
+    reset_rate_limiter()
+    monkeypatch.setattr(settings, "rate_limit_requests_per_minute", 3)
+    monkeypatch.setattr(settings, "email_accounts_enabled", True)
+    c = TestClient(create_app())
+    try:
+        assert c.get("/metrics").status_code == 200
+        assert c.get("/metrics").status_code == 200
+        c.post("/api/v1/auth/login", json={"username": "a", "password": "b"})
+        with middleware._rate_limit_lock:
+            global_ts = middleware._rate_limit_hits["testclient"][-1]
+            auth_ts = middleware._rate_limit_hits["/api/v1/auth/login:testclient"][-1]
+            assert abs(auth_ts - global_ts) < 5.0
+            for i in range(1025):
+                middleware._rate_limit_hits[f"198.51.100.{i}"] = collections.deque([global_ts - 120])
+        assert not middleware._is_rate_limited("/api/v1/auth/login:other", 10, auth_ts + 0.1)
+        with middleware._rate_limit_lock:
+            assert "198.51.100.0" not in middleware._rate_limit_hits
+            assert len(middleware._rate_limit_hits["testclient"]) == 3
+        assert c.get("/metrics").status_code == 429
     finally:
         reset_rate_limiter()

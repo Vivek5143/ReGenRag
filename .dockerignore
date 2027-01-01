@@ -18,7 +18,14 @@ data/evaluation/
 
 # Secrets
 **/.env
+**/.env.*
+backend/.local-mail/
 
 # IDE
+.claude/
+.planning/
+.serena/
+PLAN.md
+PLAN_8_2.md
 **/.vscode/
 **/.idea/

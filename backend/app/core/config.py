@@ -41,6 +41,18 @@ class Settings(BaseSettings):
     app_name: str = "ReGenRAG"
     app_env: str = "development"
     app_users: str = Field(default="", repr=False)
+    email_accounts_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = Field(default="", repr=False)
+    smtp_password: str = Field(default="", repr=False)
+    smtp_from: str = ""
+    smtp_max_concurrency: int = Field(default=3, ge=1, le=10)
+    smtp_requests_per_minute: int = Field(default=30, ge=1)
+
+    @property
+    def auth_required(self) -> bool:
+        return bool(self.app_users) or self.email_accounts_enabled
 
     # --- Database ----------------------------------------------------------
     # PostgreSQL + pgvector URL, e.g.

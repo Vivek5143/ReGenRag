@@ -6,6 +6,7 @@
 !deploy/compose.env.example
 *.pem
 *.key
+backend/.local-mail/
 
 # Python
 .venv/
@@ -42,6 +43,11 @@ results/
 graphify-out/
 
 # IDE / OS
+/.claude/
+/.planning/
+/.serena/
+/PLAN.md
+/PLAN_8_2.md
 .vscode/
 .idea/
 *.swp

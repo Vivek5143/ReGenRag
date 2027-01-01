@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LogOut } from "lucide-react";
-import { checkAccount, signIn, signOut, type Account } from "./services/transport";
+import { checkAccount, signOut, type Account, type AccountLink } from "./services/transport";
+import AuthPage from "./pages/AuthPage";
 import {
   BarChart3, BookOpen, CircleHelp, FileUp, Files, LoaderCircle, MessagesSquare, PanelLeftOpen,
   RefreshCw, ShieldCheck, Trash2, X,
@@ -12,16 +13,36 @@ import EvaluationDashboard from "./pages/EvaluationDashboard";
 import { useWorkspace } from "./hooks/useWorkspace";
 import "./styles.css";
 
+function readAccountLink(): AccountLink | null {
+  const params = new URLSearchParams(location.hash.slice(1));
+  for (const action of ["verify", "reset"] as const) {
+    if (params.has(action)) return { action, token: params.get(action) ?? "" };
+  }
+  return null;
+}
+
 export default function App() {
   const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [link, setLink] = useState(readAccountLink);
+
+  useEffect(() => {
+    function readLink() {
+      const value = readAccountLink();
+      if (!value) return;
+      history.replaceState(null, "", location.pathname + location.search);
+      setLink(value);
+    }
+    readLink();
+    window.addEventListener("hashchange", readLink);
+    return () => window.removeEventListener("hashchange", readLink);
+  }, []);
 
   useEffect(() => {
     let active = true;
     function expired() {
       if (!active) return;
-      setAccount({ required: true, username: null });
+      setAccount(previous => ({ ...previous, required: true, username: null }));
       setError("Your sign-in expired. Sign in again to continue.");
     }
     function refresh() {
@@ -45,6 +66,7 @@ export default function App() {
   function changed(value: Account) {
     try { sessionStorage.removeItem("regenrag.session"); } catch { /* Private browsing */ }
     setAccount(value);
+    setLink(null);
     setError("");
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel("regenrag-auth");
@@ -53,35 +75,21 @@ export default function App() {
     }
   }
 
-  if (!account || (account.required && !account.username)) {
-    return <main className="login-page">
-      <form className="login-form" onSubmit={async event => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        setPending(true);
-        setError("");
-        try {
-          changed(await signIn(String(data.get("username")), String(data.get("password"))));
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Could not sign in.");
-        } finally { setPending(false); }
-      }}>
-        <div className="brand"><img src="/mark.svg" width="35" height="35" alt="" />ReGenRAG</div>
-        {!account ? (error ? <button type="button" onClick={() => location.reload()}>Reload</button>
-          : <p role="status">Connecting…</p>) : <>
-          <h1>Sign in to your workspace</h1>
-          <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
-          <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
-          <button className="primary" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
-        </>}
-        {error && <p className="failed" role="alert">{error}</p>}
-      </form>
-    </main>;
+  if (!account) {
+    return <main className="login-page"><div className="login-form">
+      {error ? <><p role="alert">{error}</p>
+        <button className="primary" onClick={() => location.reload()}>Reload</button></>
+        : <p role="status">Connecting…</p>}
+    </div></main>;
+  }
+  if ((account.required && !account.username) || (account.email_accounts && link)) {
+    return <AuthPage account={account} link={account.email_accounts ? link : null}
+      initialError={error} onChange={changed} onCancelLink={() => setLink(null)} />;
   }
   return <WorkspaceApp key={account.username} username={account.username} onLogout={async () => {
     try {
       await signOut();
-      changed({ required: true, username: null });
+      changed({ ...account, username: null });
     } catch { window.alert("Could not sign out. Please try again."); }
   }} />;
 }
